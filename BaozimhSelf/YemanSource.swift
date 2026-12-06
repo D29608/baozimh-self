@@ -35,7 +35,8 @@ final class YemanSource: ComicSource {
         report(false, "连接 \(base)…")
         do {
             let html = try await httpGet(base + "/", referer: nil)
-            guard html.contains("/book/") else { throw SourceErr.invalidData }
+            // boot 只验证可达性（不同线路/变体首页可能整段注释卡片，真正的列表解析在 home() 里多重兜底）
+            guard html.count > 2000 else { throw SourceErr.invalidData }
             isBooted = true
             report(true, "已连接")
         } catch {
@@ -83,6 +84,13 @@ final class YemanSource: ComicSource {
     }
 
     private func parseCards(_ html: String) -> [Card] {
+        var cards = parseCardsStrict(html)
+        if cards.isEmpty { cards = parseCardsLoose(html) }
+        return cards
+    }
+
+    /// 严格版：title 属性存在（PC 样张结构）
+    private func parseCardsStrict(_ html: String) -> [Card] {
         var cards: [Card] = []
         var seen = Set<String>()
         let clean = stripComments(html)
@@ -107,9 +115,41 @@ final class YemanSource: ComicSource {
         return cards
     }
 
+    /// 宽松版：title 属性可能缺失/换序（真机变体页兜底），标题取 title 属性或 card-text 块
+    private func parseCardsLoose(_ html: String) -> [Card] {
+        var cards: [Card] = []
+        var seen = Set<String>()
+        let clean = stripComments(html)
+        let re = try! NSRegularExpression(pattern:
+            #"<a[^>]+href="(/book/(\d+)/)"[^>]*>([\s\S]{0,600}?)</a>"#)
+        for m in re.matches(in: clean, range: NSRange(clean.startIndex..., in: clean)) {
+            guard let rSlug = Range(m.range(at: 2), in: clean),
+                  let rBody = Range(m.range(at: 3), in: clean) else { continue }
+            let slug = String(clean[rSlug])
+            guard !seen.contains(slug) else { continue }
+            let body = String(clean[rBody])
+            let cover = BZParse.firstGroup(#"(?:data-src|src)="(https?://[^"\s]+\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: body) ?? ""
+            guard !cover.isEmpty else { continue }
+            var title = BZParse.firstGroup(#"title="([^"]{1,80})""#, in: body)
+                ?? BZParse.firstGroup(#"alt="([^"]{1,80})""#, in: body)
+                ?? BZParse.firstGroup(#"card-text[^"]*">([^<]{1,80})"#, in: body).map { BZParse.stripTags($0) } ?? ""
+            if let c = title.firstIndex(of: ",") { title = String(title[..<c]) }
+            if title.hasSuffix("漫画") { title = String(title.dropLast(2)) }
+            guard !title.isEmpty else { continue }
+            seen.insert(slug)
+            cards.append(Card(slug: slug, title: title, cover: cover, update: "", source: id))
+        }
+        return cards
+    }
+
     func home() async throws -> [Card] {
         let html = try await cachedGet("home", base + "/", referer: nil, ttl: 600)
-        let cards = parseCards(html)
+        var cards = parseCards(html)
+        if cards.isEmpty {
+            // 首页变体兜底：分类列表页为服务端渲染卡片（实测 48 个 /book/ 链接）
+            let alt = try? await httpGet(base + "/comiclists/9/%E6%90%9E%E7%AC%91/3/1.html", referer: base + "/")
+            if let alt = alt { cards = parseCards(alt) }
+        }
         guard !cards.isEmpty else { throw SourceErr.invalidData }
         return cards
     }

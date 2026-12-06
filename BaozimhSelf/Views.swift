@@ -10,17 +10,19 @@ final class ImageCache {
 
 struct RemoteImage: View {
     let url: String
+    var reader = false
     var body: some View {
         if let ui = ImageCache.shared.object(forKey: url as NSString) {
             Image(uiImage: ui).resizable().scaledToFit()
         } else {
-            RemoteImageLoader(url: url)
+            RemoteImageLoader(url: url, reader: reader)
         }
     }
 }
 
 private struct RemoteImageLoader: View {
     let url: String
+    var reader = false
     @State private var ui: UIImage?
     @State private var err = ""
     @State private var attemptTick = 0
@@ -40,7 +42,7 @@ private struct RemoteImageLoader: View {
         }
         .task(id: "\(url)#\(attemptTick)") {
             let result = await withCheckedContinuation { (cont: CheckedContinuation<(UIImage?, String), Never>) in
-                ImagePipeline.shared.load(url) { img, e in
+                ImagePipeline.shared.load(url, reader: reader) { img, e in
                     cont.resume(returning: (img, e))
                 }
             }
@@ -54,29 +56,41 @@ private struct RemoteImageLoader: View {
     }
 }
 
-// MARK: - 全局图片加载队列：FIFO 按页码顺序，最多 3 张并发（防跳页感）
+// MARK: - 全局图片加载：阅读器串行队列（严格按页码顺序出图）+ 封面并行队列
+//
+// v1.3.0：并发 3 时大图慢图会先被小图"超车"，阅读时出现跳图；
+// 阅读器改走单并发 FIFO，图片严格按页序逐张出现；封面/缩略图另走 3 并发队列互不干扰。
 
 final class ImagePipeline {
     static let shared = ImagePipeline()
-    private let queue: OperationQueue = {
+    private let readerQueue: OperationQueue = {
         let q = OperationQueue()
-        q.maxConcurrentOperationCount = 3
+        q.maxConcurrentOperationCount = 1   // 串行：保证按页序
         q.qualityOfService = .userInitiated
         return q
     }()
+    private let coverQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 3
+        q.qualityOfService = .default
+        return q
+    }()
 
-    func load(_ url: String, completion: @escaping (UIImage?, String) -> Void) {
+    func load(_ url: String, reader: Bool = false, completion: @escaping (UIImage?, String) -> Void) {
         if let img = ImageCache.shared.object(forKey: url as NSString) {
             DispatchQueue.main.async { completion(img, "") }
             return
         }
+        let queue = reader ? readerQueue : coverQueue
         queue.addOperation {
             var lastErr = ""
             for attempt in 0..<2 {
                 var u = url
-                // 失败换 CDN 边缘改写 host（仅包子图源有效，其他源原样重试）
-                if attempt == 1 && u.contains(".bzcdn.net/") {
+                // 包子图源：优先走 CDN 边缘改写 host（直连原始域慢），失败再回原始域名
+                if u.contains(".bzcdn.net/") && attempt == 0 {
                     u = u.replacingOccurrences(of: ".bzcdn.net/", with: "-ogsm1-uspho.bzcdn.net/")
+                } else if attempt == 1 {
+                    u = url.replacingOccurrences(of: ".bzcdn.net/", with: "-ogsm1-uspho.bzcdn.net/")
                 }
                 guard let u0 = URL(string: u) else { lastErr = "URL无效"; continue }
                 var req = URLRequest(url: u0)
@@ -556,7 +570,7 @@ struct ReaderView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(c.images.enumerated()), id: \.offset) { _, u in
-                        RemoteImage(url: u)
+                        RemoteImage(url: u, reader: true)
                             .frame(width: geo.size.width)
                             .contentShape(Rectangle())
                     }
@@ -627,7 +641,7 @@ struct ReaderView: View {
                                cover: detail?.cover ?? "",
                                source: source,
                                section: section, slot: slot, chapterTitle: c.title)
-                Prefetcher.prefetch(c.images, from: 0, limit: 6)
+                Prefetcher.prefetch(c.images, from: 0, limit: 10)
             }
         } catch let e as SourceErr {
             if e == .challenge {
@@ -646,7 +660,7 @@ struct ReaderView: View {
                                            cover: detail?.cover ?? "",
                                            source: source,
                                            section: section, slot: slot, chapterTitle: c.title)
-                            Prefetcher.prefetch(c.images, from: 0, limit: 6)
+                            Prefetcher.prefetch(c.images, from: 0, limit: 10)
                         }
                         return
                     }
@@ -675,7 +689,7 @@ enum Prefetcher {
     static func prefetch(_ urls: [String], from: Int, limit: Int) {
         guard from < urls.count else { return }
         for u in urls.dropFirst(from).prefix(limit) {
-            ImagePipeline.shared.load(u) { _, _ in }
+            ImagePipeline.shared.load(u, reader: true) { _, _ in }
         }
     }
 }

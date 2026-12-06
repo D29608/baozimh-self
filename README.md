@@ -2,6 +2,15 @@
 
 **是什么**：完全独立的 iPhone 原生 App（SwiftUI），v1.1.0 起为多源架构（包子漫画 + 漫画蜂）。零广告、零内购、零激励视频、无 PC 依赖。
 
+## v1.3.0 变更（2026-12-06）
+
+- **新源：极速漫画 1kkk.com**（全直连）：搜索 `/search?title=` 服务端渲染；详情页内嵌全量章节 `/ch{N}-{cid}/`；章节页 Dean Edwards packed JS 解包得 `newImgs` 全量签名图；图床 `*.cdndm5.com` 防盗链要求 Referer 为章节页 URL 且 CID 匹配（已在 imageReferer 动态构造）。
+- **野人漫画修复**：首页解析放宽（title 属性缺失变体页兜底）+ `/comiclists/` 分类页二重兜底；boot 只验证可达性。
+- **图片按顺序加载**：阅读器图片改串行 FIFO 单并发队列，严格按页序逐张出现（v1.2.0 三并发时大图会被小图超车导致跳图）；封面/缩略图另走 3 并发队列。预取窗口 6→10。
+- **包子源提速**：图床 `*.bzcdn.net` 优先走 CDN 边缘改写域名（`-ogsm1-uspho.bzcdn.net`），失败再回原域名。
+- 漫画百分百（manbaifen.com）未接入：全站 301 到 715g.com，章节页为 maccms 加密播放器壳站（图片不在静态 HTML、无 AJAX 接口可直连），暂放弃；gugu5 章节页 403。
+- 现役五源：包子 / 野人 / 看漫画 / 极速 / 漫画蜂。
+
 ## 工作原理（关键设计）
 
 1. **过反爬**：上游有 JS 挑战（`__gatekeeper`），App 启动时用内嵌 WKWebView 静默访问一次首页——真实浏览器引擎自动通过挑战 → 收割 clearance cookie → 同步给原生 URLSession。全程无感（首次启动多等 2~5 秒，cookie 会持续存在）。

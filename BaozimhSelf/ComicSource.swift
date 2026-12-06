@@ -78,7 +78,7 @@ final class SourceCenter: ObservableObject {
     @Published var booted = false
     @Published var bootMsg = "正在连接漫画源…"
 
-    let all: [ComicSource] = [BaozimhSource(), YemanSource(), KanmanSource(), MaoflySource()]
+    let all: [ComicSource] = [BaozimhSource(), YemanSource(), KanmanSource(), OneKSource(), MaoflySource()]
 
     var current: ComicSource {
         all.first { $0.id == currentID } ?? all[0]
@@ -135,6 +135,11 @@ final class SourceCenter: ObservableObject {
         }
         if url.contains("kaimanhua.com") || url.contains("yqmh.com") || url.contains("321mh.com") {
             return "https://m.kanman.com/"
+        }
+        // 极速漫画 cdndm5 图床：Referer 必须是章节页 URL 且 CID 与图链一致（首页 Referer 会 404）
+        if url.contains("cdndm5.com"),
+           let cid = BZParse.firstGroup(#"[?&]cid=(\d+)"#, in: url) {
+            return "https://www.1kkk.com/ch1-\(cid)/"
         }
         return nil
     }
