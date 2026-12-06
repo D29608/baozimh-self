@@ -14,6 +14,7 @@ struct Chapter: Identifiable, Codable, Hashable {
     let section: Int
     let slot: Int
     let title: String
+    let cid: String   // 目录链接里的真实 comic_id（可能带变体后缀）
     var id: String { "\(section)-\(slot)" }
 }
 
@@ -80,13 +81,38 @@ enum Store {
         shelf = s
     }
 
-    static func markRead(slug: String, section: Int, slot: Int, title: String) {
+    static func markRead(slug: String, title: String, cover: String,
+                         section: Int, slot: Int, chapterTitle: String) {
         var s = shelf
         if let i = s.firstIndex(where: { $0.slug == slug }) {
             s[i].lastSection = section
             s[i].lastSlot = slot
-            s[i].lastTitle = title
+            s[i].lastTitle = chapterTitle
             shelf = s
+        }
+        // 历史记录（与书架独立，最多 30 条）
+        var h = history
+        if let i = h.firstIndex(where: { $0.slug == slug }) {
+            h.remove(at: i)
+        }
+        h.insert(ShelfItem(slug: slug, title: title, cover: cover,
+                           lastSection: section, lastSlot: slot, lastTitle: chapterTitle), at: 0)
+        if h.count > 30 { h = Array(h.prefix(30)) }
+        history = h
+    }
+
+    static let historyKey = "bzhistory"
+
+    static var history: [ShelfItem] {
+        get {
+            if let d = UserDefaults.standard.data(forKey: historyKey),
+               let v = try? JSONDecoder().decode([ShelfItem].self, from: d) { return v }
+            return []
+        }
+        set {
+            if let d = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(d, forKey: historyKey)
+            }
         }
     }
 

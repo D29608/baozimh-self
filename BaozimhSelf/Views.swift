@@ -22,37 +22,52 @@ struct RemoteImage: View {
 private struct RemoteImageLoader: View {
     let url: String
     @State private var ui: UIImage?
-    @State private var failed = false
+    @State private var err = ""
+    @State private var attemptTick = 0
 
     var body: some View {
         Group {
             if let ui = ui {
                 Image(uiImage: ui).resizable().scaledToFit()
-            } else if failed {
+            } else if !err.isEmpty {
                 Color(.secondarySystemBackground)
-                    .overlay(Text("加载失败").font(.caption2).foregroundColor(.secondary))
+                    .overlay(Text("加载失败 \(err) · 点按重试").font(.caption2).foregroundColor(.secondary))
+                    .onTapGesture { err = ""; attemptTick += 1 }
             } else {
                 Color(.secondarySystemBackground)
                     .overlay(ProgressView())
             }
         }
-        .task(id: url) {
-            if let cached = ImageCache.shared.object(forKey: url as NSString) {
-                ui = cached
-                return
+        .task(id: "\(url)#\(attemptTick)") {
+            await load()
+        }
+    }
+
+    private func load() async {
+        // 两段式：原始 host → 失败换 CDN 边缘改写 host（-ogsm1-uspho）
+        for attempt in 0..<2 {
+            var u = url
+            if attempt == 1 {
+                u = url.replacingOccurrences(of: ".bzcdn.net/", with: "-ogsm1-uspho.bzcdn.net/")
             }
-            var req = URLRequest(url: URL(string: url)!)
+            var req = URLRequest(url: URL(string: u)!)
             req.setValue(BZSource.UA, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://cn.cnbzmg.com/", forHTTPHeaderField: "Referer")
+            req.timeoutInterval = 25
             do {
-                let (data, _) = try await URLSession.shared.data(for: req)
-                if let img = UIImage(data: data) {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200, let img = UIImage(data: data) {
                     ImageCache.shared.setObject(img, forKey: url as NSString)
-                    await MainActor.run { self.ui = img }
-                } else {
-                    await MainActor.run { self.failed = true }
+                    await MainActor.run { self.ui = img; self.err = "" }
+                    return
                 }
+                if attempt == 1 { await MainActor.run { self.err = "HTTP \(code)" } }
+            } catch let e as URLError {
+                if e.code == .cancelled { return }   // LazyVStack 回收视图，不算失败
+                if attempt == 1 { await MainActor.run { self.err = "网络\(e.code.rawValue)" } }
             } catch {
-                await MainActor.run { self.failed = true }
+                if attempt == 1 { await MainActor.run { self.err = "解码失败" } }
             }
         }
     }
@@ -67,25 +82,56 @@ struct HomeView: View {
     @State private var errMsg = ""
     @State private var kw = ""
     @State private var reloadTick = 0
+    @State private var showClassify = false
 
     var body: some View {
         VStack(spacing: 0) {
             searchBar
+            modeBar
             ScrollView {
-                shelfSection
-                if kw.isEmpty {
+                if showClassify {
+                    grid
+                } else {
+                    historySection
+                    shelfSection
                     Text("最新上架")
                         .font(.headline)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
+                    grid
                 }
-                grid
             }
             .refreshable { reloadTick += 1 }
         }
         .task(id: reloadTick) {
             await load()
         }
+    }
+
+    private var modeBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                showClassify = false
+                kw = ""
+                reloadTick += 1
+            } label: {
+                Text("最新").font(.subheadline.bold())
+            }
+            .buttonStyle(.bordered)
+            .tint(showClassify ? .secondary : .accentColor)
+            Button {
+                showClassify = true
+                kw = ""
+                reloadTick += 1
+            } label: {
+                Text("分类").font(.subheadline.bold())
+            }
+            .buttonStyle(.bordered)
+            .tint(showClassify ? .accentColor : .secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
     }
 
     private var searchBar: some View {
@@ -103,6 +149,46 @@ struct HomeView: View {
         .padding(.horizontal, 14)
         .padding(.top, 6)
         .padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private var historySection: some View {
+        if kw.isEmpty && !showClassify {
+            let h = Store.history
+            if !h.isEmpty {
+                Text("历史记录")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(h) { item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                RemoteImage(url: item.cover)
+                                    .frame(width: 92, height: 121)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                Text(item.title).font(.caption2).lineLimit(2)
+                                if !item.lastTitle.isEmpty {
+                                    Text("读到 \(item.lastTitle)")
+                                        .font(.system(size: 9))
+                                        .foregroundColor(.orange)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(width: 92)
+                            .onTapGesture {
+                                if item.lastSlot > 0 {
+                                    app.openReader(slug: item.slug, section: item.lastSection, slot: item.lastSlot)
+                                } else {
+                                    app.openComic(item.slug)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -160,9 +246,13 @@ struct HomeView: View {
         loading = true
         errMsg = ""
         do {
-            cards = kw.isEmpty
-                ? try await BZSource.shared.home()
-                : try await BZSource.shared.search(kw)
+            if showClassify {
+                cards = try await BZSource.shared.classify()
+            } else {
+                cards = kw.isEmpty
+                    ? try await BZSource.shared.home()
+                    : try await BZSource.shared.search(kw)
+            }
         } catch let e as BZSource.SourceErr {
             errMsg = e == .challenge ? "上游拦截（cookie 失效），重启 App 重试" : "加载失败"
         } catch {
@@ -430,10 +520,18 @@ struct ReaderView: View {
         content = nil
         errMsg = ""
         do {
-            let c = try await BZSource.shared.chapter(slug: slug, section: section, slot: slot)
+            // 确保 detail 已加载（拿章节的真实 cid，目录可能用变体 id）
+            if detail == nil {
+                detail = try? await BZSource.shared.detail(slug: slug)
+            }
+            let cid = detail?.chapters.first { $0.section == section && $0.slot == slot }?.cid ?? slug
+            let c = try await BZSource.shared.chapter(slug: slug, cid: cid, section: section, slot: slot)
             content = c
             if !c.decoy {
-                Store.markRead(slug: slug, section: section, slot: slot, title: c.title)
+                Store.markRead(slug: slug,
+                               title: detail?.title ?? slug,
+                               cover: detail?.cover ?? "",
+                               section: section, slot: slot, chapterTitle: c.title)
                 Prefetcher.prefetch(c.images, from: 0, limit: 6)
             }
         } catch let e as BZSource.SourceErr {
@@ -443,11 +541,15 @@ struct ReaderView: View {
                 await BZSource.shared.rechallenge()
                 if BZSource.shared.booted {
                     errMsg = ""
-                    let c = try? await BZSource.shared.chapter(slug: slug, section: section, slot: slot)
+                    let cid = detail?.chapters.first { $0.section == section && $0.slot == slot }?.cid ?? slug
+                    let c = try? await BZSource.shared.chapter(slug: slug, cid: cid, section: section, slot: slot)
                     if let c = c {
                         content = c
                         if !c.decoy {
-                            Store.markRead(slug: slug, section: section, slot: slot, title: c.title)
+                            Store.markRead(slug: slug,
+                                           title: detail?.title ?? slug,
+                                           cover: detail?.cover ?? "",
+                                           section: section, slot: slot, chapterTitle: c.title)
                             Prefetcher.prefetch(c.images, from: 0, limit: 6)
                         }
                         return

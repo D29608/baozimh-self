@@ -203,31 +203,42 @@ final class BZSource: ObservableObject {
         let author = Self.firstGroup(#"作者[：:]\s*([^<\s]{1,30})"#, in: html).map { Self.stripTags($0) } ?? ""
         let cover = firstMatch(pattern: #"(https://[^"]*?/cover/"# + NSRegularExpression.escapedPattern(for: slug) + #"\.jpg[^"]*)"#, in: html)
                      ?? firstMatch(pattern: #"(https://[^"]+?cover[^"]*?\.jpg[^"]*)"#, in: html) ?? ""
-        var chapters: [Chapter] = []
-        var seen = Set<String>()
+        var keyCids: [String: [String: Int]] = [:]
+        var keyTitles: [String: String] = [:]
         let re = try! NSRegularExpression(pattern:
-            #"<a[^>]+href="/user/page_direct\?comic_id="# + NSRegularExpression.escapedPattern(for: slug) +
-            #"&(?:amp;)?section_slot=(\d+)&(?:amp;)?chapter_slot=(\d+)"[^>]*>([\s\S]{1,150}?)</a>"#)
+            #"<a[^>]+href="/user/page_direct\?comic_id=([a-z0-9-]+)&(?:amp;)?section_slot=(\d+)&(?:amp;)?chapter_slot=(\d+)"[^>]*>([\s\S]{1,150}?)</a>"#)
         for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
-            guard m.numberOfRanges >= 4,
-                  let rSec = Range(m.range(at: 1), in: html),
-                  let rSlot = Range(m.range(at: 2), in: html),
-                  let rTxt = Range(m.range(at: 3), in: html),
+            guard m.numberOfRanges >= 5,
+                  let rCid = Range(m.range(at: 1), in: html),
+                  let rSec = Range(m.range(at: 2), in: html),
+                  let rSlot = Range(m.range(at: 3), in: html),
+                  let rTxt = Range(m.range(at: 4), in: html),
                   let sec = Int(html[rSec]), let slot = Int(html[rSlot]) else { continue }
-            let key = "\(sec)-\(slot)"
-            guard !seen.contains(key) else { continue }
+            let cid = String(html[rCid])
+            // 只认本书的 id（含变体后缀，如 slug_96gh5w）
+            guard cid == slug || cid.hasPrefix(slug + "_") else { continue }
             let t = Self.stripTags(String(html[rTxt]))
             guard !t.isEmpty else { continue }
-            seen.insert(key)
-            chapters.append(Chapter(section: sec, slot: slot, title: t))
+            let key = "\(sec)-\(slot)"
+            keyCids[key, default: [:]][cid, default: 0] += 1
+            // 同一章节多次出现时取更长的标题
+            if let old = keyTitles[key], old.count >= t.count { continue }
+            keyTitles[key] = t
+        }
+        var chapters: [Chapter] = []
+        for (key, cids) in keyCids {
+            let parts = key.split(separator: "-")
+            guard parts.count == 2, let sec = Int(parts[0]), let slot = Int(parts[1]) else { continue }
+            let bestCid = cids.max(by: { $0.value < $1.value })?.key ?? slug
+            chapters.append(Chapter(section: sec, slot: slot, title: keyTitles[key] ?? "", cid: bestCid))
         }
         chapters.sort { ($0.section, $0.slot) < ($1.section, $1.slot) }
         return Detail(slug: slug, title: title, author: author, cover: unescape(cover), chapters: chapters)
     }
 
-    func chapter(slug: String, section: Int, slot: Int) async throws -> ChapterContent {
-        let url = "\(base)/user/page_direct?comic_id=\(slug)&section_slot=\(section)&chapter_slot=\(slot)"
-        let html = try await cachedGet("c:\(slug):\(section):\(slot)", url, referer: base + "/comic/\(slug)", ttl: 3600)
+    func chapter(slug: String, cid: String, section: Int, slot: Int) async throws -> ChapterContent {
+        let url = "\(base)/user/page_direct?comic_id=\(cid)&section_slot=\(section)&chapter_slot=\(slot)"
+        let html = try await cachedGet("c:\(cid):\(section):\(slot)", url, referer: base + "/comic/\(slug)", ttl: 3600)
         let title = Self.firstGroup(#"<title>([^<]+)</title>"#, in: html).map { Self.stripTags($0) } ?? ""
         let re = try! NSRegularExpression(pattern: #"data-src="(https://[a-z0-9.-]+bzcdn\.net/[^"]+\.jpg)""#)
         let matches = re.matches(in: html, range: NSRange(html.startIndex..., in: html))
@@ -236,8 +247,14 @@ final class BZSource: ObservableObject {
             guard let r = Range(m.range(at: 1), in: html) else { continue }
             imgs.append(String(html[r]))
         }
-        let decoy = !imgs.isEmpty && !imgs.contains { $0.contains(slug) }
+        let decoy = !imgs.isEmpty && !imgs.contains { $0.contains(slug) || $0.contains(cid) }
         return ChapterContent(title: title, images: imgs, decoy: decoy)
+    }
+
+    /// 分类页（与首页同结构）
+    func classify() async throws -> [Card] {
+        let html = try await cachedGet("classify", base + "/classify", referer: base + "/", ttl: 600)
+        return parseCards(html)
     }
 }
 
