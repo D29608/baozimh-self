@@ -1,0 +1,25 @@
+name: BaozimhSelf
+options:
+  bundleIdPrefix: self.bzreader
+  deploymentTarget:
+    iOS: "15.6"
+  createIntermediateGroups: true
+targets:
+  BaozimhSelf:
+    type: application
+    platform: iOS
+    sources:
+      - path: BaozimhSelf
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: self.bzreader.baozimh
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        INFOPLIST_KEY_CFBundleDisplayName: 包子阅读
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGN_IDENTITY: ""
+        SWIFT_VERSION: 5.9
+        TARGETED_DEVICE_FAMILY: "1"

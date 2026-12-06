@@ -1,0 +1,66 @@
+# 包子阅读 · iOS 自用版（BaozimhSelf）
+
+**是什么**：完全独立的 iPhone 原生 App（SwiftUI），数据直连包子漫画网页版源。零广告、零内购、零激励视频、无 PC 依赖。
+
+## 工作原理（关键设计）
+
+1. **过反爬**：上游有 JS 挑战（`__gatekeeper`），App 启动时用内嵌 WKWebView 静默访问一次首页——真实浏览器引擎自动通过挑战 → 收割 clearance cookie → 同步给原生 URLSession。全程无感（首次启动多等 2~5 秒，cookie 会持续存在）。
+2. **解析**：首页卡片/详情/章节/图片列表全部用已验证的正则解析（与 PC 版解析器同源）。
+3. **图源直连**：`*.bzcdn.net` 证书有效，App 直接加载，不代理。
+4. **防域名漂移**：内置 `cn.bzmgcn.com` / `cn.cnbzmg.com` 双线路探测，启动时自动选活线路；上游换域名改 `BZSource.swift` 里 `candidates` 两行即可。
+5. **流畅**：图片内存缓存 + 章节前 6 张预加载，无广告 SDK 拖累（官方卡顿根源）。
+
+## 构建流程（Windows 无 Mac，走云构建）
+
+### 第 1 步：推送代码到 GitHub
+
+方式 A（推荐，我来推）：在本机装 GitHub CLI 并登录一次——
+```
+winget install GitHub.cli
+gh auth login
+```
+然后在这个对话里说「推 iOS 工程」，我执行 git push。
+
+方式 B（你自己推）：GitHub 网页新建仓库（Public，名字随意如 `baozimh-self`），然后：
+```
+cd <本目录>
+git init && git add . && git commit -m init
+git remote add origin https://github.com/<你的用户名>/baozimh-self.git
+git push -u origin main
+```
+
+### 第 2 步：云构建出 ipa
+
+推上去后 GitHub Actions 自动跑（`.github/workflows/build.yml`，macOS 14 runner + XcodeGen 生成工程 + xcodebuild 无签名构建）：
+- 仓库页 → Actions → 等 3~6 分钟 → 点开最新一次运行 → 底部 **Artifacts** 下载 `BaozimhSelf-ipa`（zip，内含 `BaozimhSelf-unsigned.ipa`）
+
+### 第 3 步：重签装机（7 天证书）
+
+1. PC 装 **爱思助手**（或 Sideloadly）
+2. 数据线连 iPhone → 爱思 → 应用游戏 → 正版应用 → 底部「签名功能」/ 自签
+3. 用你的 Apple ID 对 `BaozimhSelf-unsigned.ipa` 签名 → 安装
+4. 手机：设置 → 通用 → VPN与设备管理 → 信任你的开发者证书
+5. **7 天后过期**：重开爱思重签一次即可（数据不丢）；用 SideStore 可自动续签
+
+### 第 4 步：首次启动
+
+打开 App → 看到「正在连接漫画源…」约 3~8 秒（过挑战）→ 进入首页（书架/搜索/最新上架）→ 任意漫画 → 开始阅读。
+
+## 已知限制（诚实清单）
+
+- 最新 1 话上游发占位假图 → App 内提示「本话网页端暂未开放」，看前一话无碍
+- 上游若封 App 的 UA/挑战升级 → boot 会失败，需要我更新代码对策
+- 代码未经 Xcode 实机编译验证（本机无 Mac）——**首次云构建可能报少量编译错**，把 Actions 的红色日志发我，我修（通常 1~2 轮内通过）
+
+## 文件结构
+
+```
+BaozimhSelf/
+├── project.yml                      # XcodeGen 工程定义
+├── .github/workflows/build.yml      # 云构建（macOS runner）
+└── BaozimhSelf/
+    ├── BaozimhSelfApp.swift         # 入口 + 路由 + 启动页
+    ├── BZModels.swift               # 模型 + 书架/进度存储
+    ├── BZSource.swift               # 挑战收割 cookie + URLSession 解析层
+    └── Views.swift                  # 首页/详情/阅读器 + 预加载
+```
