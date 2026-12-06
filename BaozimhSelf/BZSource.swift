@@ -206,7 +206,7 @@ final class BZSource: ObservableObject {
         var keyCids: [String: [String: Int]] = [:]
         var keyTitles: [String: String] = [:]
         let re = try! NSRegularExpression(pattern:
-            #"<a[^>]+href="/user/page_direct\?comic_id=([a-z0-9-]+)&(?:amp;)?section_slot=(\d+)&(?:amp;)?chapter_slot=(\d+)"[^>]*>([\s\S]{1,150}?)</a>"#)
+            #"<a[^>]+href="/user/page_direct\?comic_id=([a-z0-9_-]+)&(?:amp;)?section_slot=(\d+)&(?:amp;)?chapter_slot=(\d+)"[^>]*>([\s\S]{1,150}?)</a>"#)
         for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
             guard m.numberOfRanges >= 5,
                   let rCid = Range(m.range(at: 1), in: html),

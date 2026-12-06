@@ -39,36 +39,69 @@ private struct RemoteImageLoader: View {
             }
         }
         .task(id: "\(url)#\(attemptTick)") {
-            await load()
+            let result = await withCheckedContinuation { (cont: CheckedContinuation<(UIImage?, String), Never>) in
+                ImagePipeline.shared.load(url) { img, e in
+                    cont.resume(returning: (img, e))
+                }
+            }
+            if let img = result.0 {
+                ui = img
+                err = ""
+            } else {
+                err = result.1
+            }
         }
     }
+}
 
-    private func load() async {
-        // 两段式：原始 host → 失败换 CDN 边缘改写 host（-ogsm1-uspho）
-        for attempt in 0..<2 {
-            var u = url
-            if attempt == 1 {
-                u = url.replacingOccurrences(of: ".bzcdn.net/", with: "-ogsm1-uspho.bzcdn.net/")
-            }
-            var req = URLRequest(url: URL(string: u)!)
-            req.setValue(BZSource.UA, forHTTPHeaderField: "User-Agent")
-            req.setValue("https://cn.cnbzmg.com/", forHTTPHeaderField: "Referer")
-            req.timeoutInterval = 25
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                if code == 200, let img = UIImage(data: data) {
+// MARK: - 全局图片加载队列：FIFO 按页码顺序，最多 3 张并发（防跳页感）
+
+final class ImagePipeline {
+    static let shared = ImagePipeline()
+    private let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 3
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    func load(_ url: String, completion: @escaping (UIImage?, String) -> Void) {
+        if let img = ImageCache.shared.object(forKey: url as NSString) {
+            DispatchQueue.main.async { completion(img, "") }
+            return
+        }
+        queue.addOperation {
+            var lastErr = ""
+            for attempt in 0..<2 {
+                var u = url
+                if attempt == 1 {
+                    // 失败换 CDN 边缘改写 host（-ogsm1-uspho）
+                    u = url.replacingOccurrences(of: ".bzcdn.net/", with: "-ogsm1-uspho.bzcdn.net/")
+                }
+                guard let u0 = URL(string: u) else { lastErr = "URL无效"; continue }
+                var req = URLRequest(url: u0)
+                req.setValue(BZSource.UA, forHTTPHeaderField: "User-Agent")
+                req.setValue("https://cn.cnbzmg.com/", forHTTPHeaderField: "Referer")
+                req.timeoutInterval = 25
+                let sem = DispatchSemaphore(value: 0)
+                var data: Data?
+                var code = 0
+                URLSession.shared.dataTask(with: req) { d, resp, _ in
+                    data = d
+                    code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    sem.signal()
+                }.resume()
+                sem.wait()
+                if code == 200, let d = data, let img = UIImage(data: d) {
                     ImageCache.shared.setObject(img, forKey: url as NSString)
-                    await MainActor.run { self.ui = img; self.err = "" }
+                    DispatchQueue.main.async { completion(img, "") }
                     return
                 }
-                if attempt == 1 { await MainActor.run { self.err = "HTTP \(code)" } }
-            } catch let e as URLError {
-                if e.code == .cancelled { return }   // LazyVStack 回收视图，不算失败
-                if attempt == 1 { await MainActor.run { self.err = "网络\(e.code.rawValue)" } }
-            } catch {
-                if attempt == 1 { await MainActor.run { self.err = "解码失败" } }
+                if code == 200 { lastErr = "解码失败" }
+                else if code == 0 { lastErr = "网络错误" }
+                else { lastErr = "HTTP \(code)" }
             }
+            DispatchQueue.main.async { completion(nil, lastErr) }
         }
     }
 }
@@ -573,25 +606,13 @@ struct ReaderView: View {
     }
 }
 
-// MARK: - 预加载
+// MARK: - 预加载（走全局队列，自动按序、限流）
 
 enum Prefetcher {
-    private static var inflight = Set<String>()
-
     static func prefetch(_ urls: [String], from: Int, limit: Int) {
         guard from < urls.count else { return }
-        let window = urls.dropFirst(from).prefix(limit)
-        for u in window {
-            guard !inflight.contains(u) else { continue }
-            inflight.insert(u)
-            var req = URLRequest(url: URL(string: u)!)
-            req.setValue(BZSource.UA, forHTTPHeaderField: "User-Agent")
-            URLSession.shared.dataTask(with: req) { data, _, _ in
-                inflight.remove(u)
-                if let data = data, let img = UIImage(data: data) {
-                    ImageCache.shared.setObject(img, forKey: u as NSString)
-                }
-            }.resume()
+        for u in urls.dropFirst(from).prefix(limit) {
+            ImagePipeline.shared.load(u) { _, _ in }
         }
     }
 }
