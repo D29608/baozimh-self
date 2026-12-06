@@ -85,7 +85,10 @@ final class SourceCenter: ObservableObject {
     @Published var booted = false
     @Published var bootMsg = "正在连接漫画源…"
 
-    let all: [ComicSource] = [BaozimhSource(), YemanSource(), KanmanSource(), OneKSource(), DongmanSource()]
+    // 野人漫画（yemancomic）上游已关站：aidoku-zh-sources 已将其标记失效，
+    // 实测首页仅 9 本、多书仅 1 话且封面缺失 → v1.5.0 起移出源列表（文件保留备查）
+    let all: [ComicSource] = [BaozimhSource(), KanmanSource(), OneKSource(), DongmanSource(),
+                              MkzhanSource(), ZaimanhuaSource()]
 
     var current: ComicSource {
         all.first { $0.id == currentID } ?? all[0]
@@ -136,6 +139,10 @@ final class SourceCenter: ObservableObject {
 
     static func imageReferer(for url: String) -> String? {
         if url.contains("bzcdn.net") { return "https://cn.cnbzmg.com/" }
+        // 漫客栈图床（content.mkzcdn.com / oss.mkzcdn.com）：校验站点 Referer
+        if url.contains("mkzcdn.com") { return "https://www.mkzhan.com/" }
+        // 再漫画图床：images.zaimanhua.com（无强校验，带上更稳）
+        if url.contains("zaimanhua.com") { return "https://m.zaimanhua.com/" }
         if url.contains("maofly.com") || url.contains("mhxysf.com") { return "https://www.maofly.com/" }
         if url.contains("kakeno.xyz") || url.contains("sunaya.xyz") || url.contains("yemancomic.com") {
             return "https://yemancomic.com/"
