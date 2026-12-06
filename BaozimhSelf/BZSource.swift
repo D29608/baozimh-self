@@ -1,24 +1,22 @@
 import Foundation
 import WebKit
 
-// MARK: - 源站会话：WKWebView 过 JS 挑战收 cookie → URLSession 解析
+// MARK: - 包子漫画源：WKWebView 过 JS 挑战收 cookie → URLSession 解析
 
-final class BZSource: ObservableObject {
-    static let shared = BZSource()
-
-    static let UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"
+final class BaozimhSource: ComicSource {
+    let id = "baozimh"
+    let displayName = "包子漫画"
+    var onState: ((Bool, String) -> Void)?
 
     /// 候选页站（域名漂移时按序探测）
     private var candidates = ["https://cn.bzmgcn.com", "https://cn.cnbzmg.com"]
     private(set) var base = "https://cn.bzmgcn.com"
-
-    @Published var booted = false
-    @Published var bootMsg = "正在连接漫画源…"
+    private(set) var isBooted = false
 
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.httpCookieStorage = HTTPCookieStorage.shared
-        cfg.httpAdditionalHeaders = ["User-Agent": BZSource.UA]
+        cfg.httpAdditionalHeaders = ["User-Agent": AppUA]
         cfg.timeoutIntervalForRequest = 20
         return URLSession(configuration: cfg)
     }()
@@ -32,11 +30,10 @@ final class BZSource: ObservableObject {
     /// 然后把 cookie 同步到 HTTPCookieStorage.shared 给 URLSession 用。
     @MainActor
     func boot() async {
-        if booted { return }
         // 1) 主站（首页/详情/搜索）
         var ok = false
         for host in candidates {
-            bootMsg = "连接 \(host) …"
+            report(false, "连接 \(host) …")
             if await tryBoot(host: host) {
                 base = host
                 ok = true
@@ -44,18 +41,18 @@ final class BZSource: ObservableObject {
             }
         }
         guard ok else {
-            bootMsg = "连接失败：所有线路均不可达（上游可能换域名了）"
+            report(false, "连接失败：所有线路均不可达（上游可能换域名了）")
             return
         }
         // 2) 阅读站：章节 page_direct 会重定向到 cn.cnbzmg.com，它有独立的挑战门，
         //    不过这关章节必然 403。两条都必须过。
         let readerHost = "https://cn.cnbzmg.com"
         if base != readerHost {
-            bootMsg = "连接阅读站（章节源）…"
+            report(false, "连接阅读站（章节源）…")
             _ = await tryBoot(host: readerHost)
         }
-        booted = true
-        bootMsg = "已连接"
+        isBooted = true
+        report(true, "已连接")
     }
 
     @MainActor
@@ -64,14 +61,14 @@ final class BZSource: ObservableObject {
         // 最多 12 轮（约 25 秒）；中途两度失败则 reload 重跑挑战
         let cfg = WKWebViewConfiguration()
         let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
-        wv.customUserAgent = BZSource.UA
+        wv.customUserAgent = AppUA
         BootKeeper.shared.hold(wv)
         wv.navigationDelegate = BootDelegate(onDone: { _ in }) // 结果由轮询判定
         wv.load(URLRequest(url: URL(string: host + "/")!))
 
         for attempt in 0..<12 {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            bootMsg = "连接 \(host)… 探测 \(attempt + 1)/12"
+            report(false, "连接 \(host)… 探测 \(attempt + 1)/12")
             // 同步 WebView 挑战写入的 cookie
             let cs = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
             for c in cs { HTTPCookieStorage.shared.setCookie(c) }
@@ -91,12 +88,6 @@ final class BZSource: ObservableObject {
     }
 
     // MARK: HTTP
-
-    enum SourceErr: Error, Equatable {
-        case challenge          // 403 / gatekeeper（cookie 失效）
-        case badResponse(Int)
-        case invalidData
-    }
 
     func httpGet(_ url: String, referer: String?) async throws -> String {
         var req = URLRequest(url: URL(string: url)!)
@@ -123,31 +114,14 @@ final class BZSource: ObservableObject {
 
     @MainActor
     func rechallenge() async {
-        booted = false
+        isBooted = false
         await boot()
     }
 
     // MARK: 解析
 
-    private static func firstGroup(_ pattern: String, in text: String) -> String? {
-        let re = try! NSRegularExpression(pattern: pattern)
-        if let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-           m.numberOfRanges > 1, let r = Range(m.range(at: 1), in: text) {
-            return String(text[r])
-        }
-        return nil
-    }
-
-    private static func stripTags(_ s: String) -> String {
-        let re = try! NSRegularExpression(pattern: "<[^>]+>")
-        let plain = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " ")
-        return plain
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    private func firstMatch(pattern: String, in text: String) -> String? {
+        BZParse.firstGroup(pattern, in: text)
     }
 
     private func unescape(_ s: String) -> String {
@@ -179,28 +153,20 @@ final class BZSource: ObservableObject {
             guard !seen.contains(slug) else { continue }
             seen.insert(slug)
             let title = firstMatch(pattern: #"<h3[^>]*>([^<]{1,60})</h3>"#, in: block)
-                .map { Self.stripTags($0) }
+                .map { BZParse.stripTags($0) }
                 ?? firstMatch(pattern: #"<a[^>]+href="/comic/[a-z0-9-]+"[^>]*\stitle="([^"]{1,60})""#, in: block)
-                    .map { Self.stripTags($0) }
+                    .map { BZParse.stripTags($0) }
                 ?? slug
-            let upd = firstMatch(pattern: #"更新至\s*([^<]{1,60})"#, in: block).map { Self.stripTags($0) } ?? ""
-            cards.append(Card(slug: slug, title: title, cover: unescape(coverM), update: upd))
+            let upd = firstMatch(pattern: #"更新至\s*([^<]{1,60})"#, in: block).map { BZParse.stripTags($0) } ?? ""
+            cards.append(Card(slug: slug, title: title, cover: unescape(coverM), update: upd, source: id))
         }
         return cards
     }
 
-    private func firstMatch(pattern: String, in text: String) -> String? {
-        let re = try! NSRegularExpression(pattern: pattern)
-        guard let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              m.numberOfRanges > 1,
-              let r = Range(m.range(at: 1), in: text) else { return nil }
-        return String(text[r])
-    }
-
     func detail(slug: String) async throws -> Detail {
         let html = try await cachedGet("d:\(slug)", base + "/comic/\(slug)", referer: base + "/", ttl: 600)
-        let title = Self.firstGroup(#"<title>([^<]+?)\s*[-—]\s*[^<]+</title>"#, in: html).map { Self.stripTags($0) } ?? slug
-        let author = Self.firstGroup(#"作者[：:]\s*([^<\s]{1,30})"#, in: html).map { Self.stripTags($0) } ?? ""
+        let title = BZParse.firstGroup(#"<title>([^<]+?)\s*[-—]\s*[^<]+</title>"#, in: html).map { BZParse.stripTags($0) } ?? slug
+        let author = BZParse.firstGroup(#"作者[：:]\s*([^<\s]{1,30})"#, in: html).map { BZParse.stripTags($0) } ?? ""
         let cover = firstMatch(pattern: #"(https://[^"]*?/cover/"# + NSRegularExpression.escapedPattern(for: slug) + #"\.jpg[^"]*)"#, in: html)
                      ?? firstMatch(pattern: #"(https://[^"]+?cover[^"]*?\.jpg[^"]*)"#, in: html) ?? ""
         var keyCids: [String: [String: Int]] = [:]
@@ -217,7 +183,7 @@ final class BZSource: ObservableObject {
             let cid = String(html[rCid])
             // 只认本书的 id（含变体后缀，如 slug_96gh5w）
             guard cid == slug || cid.hasPrefix(slug + "_") else { continue }
-            let t = Self.stripTags(String(html[rTxt]))
+            let t = BZParse.stripTags(String(html[rTxt]))
             guard !t.isEmpty else { continue }
             let key = "\(sec)-\(slot)"
             keyCids[key, default: [:]][cid, default: 0] += 1
@@ -233,13 +199,13 @@ final class BZSource: ObservableObject {
             chapters.append(Chapter(section: sec, slot: slot, title: keyTitles[key] ?? "", cid: bestCid))
         }
         chapters.sort { ($0.section, $0.slot) < ($1.section, $1.slot) }
-        return Detail(slug: slug, title: title, author: author, cover: unescape(cover), chapters: chapters)
+        return Detail(slug: slug, title: title, author: author, cover: unescape(cover), chapters: chapters, source: id)
     }
 
     func chapter(slug: String, cid: String, section: Int, slot: Int) async throws -> ChapterContent {
         let url = "\(base)/user/page_direct?comic_id=\(cid)&section_slot=\(section)&chapter_slot=\(slot)"
         let html = try await cachedGet("c:\(cid):\(section):\(slot)", url, referer: base + "/comic/\(slug)", ttl: 3600)
-        let title = Self.firstGroup(#"<title>([^<]+)</title>"#, in: html).map { Self.stripTags($0) } ?? ""
+        let title = BZParse.firstGroup(#"<title>([^<]+)</title>"#, in: html).map { BZParse.stripTags($0) } ?? ""
         let re = try! NSRegularExpression(pattern: #"data-src="(https://[a-z0-9.-]+bzcdn\.net/[^"]+\.jpg)""#)
         let matches = re.matches(in: html, range: NSRange(html.startIndex..., in: html))
         var imgs: [String] = []
@@ -258,7 +224,7 @@ final class BZSource: ObservableObject {
     }
 }
 
-// MARK: - WebView 引用保活 + 导航回调
+// MARK: - WebView 引用保活 + 导航回调（包子源挑战门专用）
 
 final class BootKeeper {
     static let shared = BootKeeper()

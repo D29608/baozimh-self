@@ -74,14 +74,16 @@ final class ImagePipeline {
             var lastErr = ""
             for attempt in 0..<2 {
                 var u = url
-                if attempt == 1 {
-                    // 失败换 CDN 边缘改写 host（-ogsm1-uspho）
-                    u = url.replacingOccurrences(of: ".bzcdn.net/", with: "-ogsm1-uspho.bzcdn.net/")
+                // 失败换 CDN 边缘改写 host（仅包子图源有效，其他源原样重试）
+                if attempt == 1 && u.contains(".bzcdn.net/") {
+                    u = u.replacingOccurrences(of: ".bzcdn.net/", with: "-ogsm1-uspho.bzcdn.net/")
                 }
                 guard let u0 = URL(string: u) else { lastErr = "URL无效"; continue }
                 var req = URLRequest(url: u0)
-                req.setValue(BZSource.UA, forHTTPHeaderField: "User-Agent")
-                req.setValue("https://cn.cnbzmg.com/", forHTTPHeaderField: "Referer")
+                req.setValue(AppUA, forHTTPHeaderField: "User-Agent")
+                if let referer = SourceCenter.imageReferer(for: u) {
+                    req.setValue(referer, forHTTPHeaderField: "Referer")
+                }
                 req.timeoutInterval = 25
                 let sem = DispatchSemaphore(value: 0)
                 var data: Data?
@@ -106,10 +108,11 @@ final class ImagePipeline {
     }
 }
 
-// MARK: - 首页：书架 + 搜索 + 最新
+// MARK: - 首页：换源 + 书架 + 搜索 + 最新
 
 struct HomeView: View {
     @ObservedObject var app: AppState
+    @StateObject private var center = SourceCenter.shared
     @State private var cards: [Card] = []
     @State private var loading = true
     @State private var errMsg = ""
@@ -136,7 +139,7 @@ struct HomeView: View {
             }
             .refreshable { reloadTick += 1 }
         }
-        .task(id: reloadTick) {
+        .task(id: "\(reloadTick)|\(center.currentID)") {
             await load()
         }
     }
@@ -162,9 +165,34 @@ struct HomeView: View {
             .buttonStyle(.bordered)
             .tint(showClassify ? .accentColor : .secondary)
             Spacer()
+            sourcePicker
         }
         .padding(.horizontal, 14)
         .padding(.top, 4)
+    }
+
+    /// 换源菜单：切换后 SourceCenter 重新 boot，boot 期间由启动页接管
+    private var sourcePicker: some View {
+        Menu {
+            ForEach(center.all, id: \.id) { s in
+                Button {
+                    Task { await center.switchSource(s.id) }
+                } label: {
+                    if s.id == center.currentID {
+                        Label(s.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(s.displayName)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "square.stack.3d.up")
+                Text(center.current.displayName).font(.subheadline.bold())
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+        }
+        .buttonStyle(.bordered)
     }
 
     private var searchBar: some View {
@@ -200,6 +228,9 @@ struct HomeView: View {
                                 RemoteImage(url: item.cover)
                                     .frame(width: 92, height: 121)
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(alignment: .topLeading) {
+                                        sourceBadge(item.source)
+                                    }
                                 Text(item.title).font(.caption2).lineLimit(2)
                                 if !item.lastTitle.isEmpty {
                                     Text("读到 \(item.lastTitle)")
@@ -211,9 +242,10 @@ struct HomeView: View {
                             .frame(width: 92)
                             .onTapGesture {
                                 if item.lastSlot > 0 {
-                                    app.openReader(slug: item.slug, section: item.lastSection, slot: item.lastSlot)
+                                    app.openReader(slug: item.slug, source: item.source,
+                                                   section: item.lastSection, slot: item.lastSlot)
                                 } else {
-                                    app.openComic(item.slug)
+                                    app.openComic(item.slug, source: item.source)
                                 }
                             }
                         }
@@ -240,6 +272,9 @@ struct HomeView: View {
                                 RemoteImage(url: item.cover)
                                     .frame(width: 92, height: 121)
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(alignment: .topLeading) {
+                                        sourceBadge(item.source)
+                                    }
                                 Text(item.title).font(.caption2).lineLimit(2)
                                 if !item.lastTitle.isEmpty {
                                     Text("读到 \(item.lastTitle)")
@@ -249,13 +284,25 @@ struct HomeView: View {
                                 }
                             }
                             .frame(width: 92)
-                            .onTapGesture { app.openComic(item.slug) }
+                            .onTapGesture { app.openComic(item.slug, source: item.source) }
                         }
                     }
                     .padding(.horizontal, 14)
                 }
             }
         }
+    }
+
+    /// 源角标：取显示名首字（包 / 蜂）
+    private func sourceBadge(_ source: String) -> some View {
+        let name = SourceCenter.shared.all.first { $0.id == source }?.displayName ?? source
+        return Text(String(name.prefix(1)))
+            .font(.system(size: 10, weight: .bold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(.black.opacity(0.6)))
+            .padding(4)
     }
 
     private var grid: some View {
@@ -267,7 +314,7 @@ struct HomeView: View {
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 12)], spacing: 14) {
                     ForEach(cards) { c in
-                        CardView(card: c).onTapGesture { app.openComic(c.slug) }
+                        CardView(card: c).onTapGesture { app.openComic(c.slug, source: c.source) }
                     }
                 }
                 .padding(14)
@@ -280,18 +327,28 @@ struct HomeView: View {
         errMsg = ""
         do {
             if showClassify {
-                cards = try await BZSource.shared.classify()
+                cards = try await center.current.classify()
             } else {
                 cards = kw.isEmpty
-                    ? try await BZSource.shared.home()
-                    : try await BZSource.shared.search(kw)
+                    ? try await center.current.home()
+                    : try await center.current.search(kw)
             }
-        } catch let e as BZSource.SourceErr {
-            errMsg = e == .challenge ? "上游拦截（cookie 失效），重启 App 重试" : "加载失败"
+        } catch let e as SourceErr {
+            errMsg = friendlyError(e)
         } catch {
             errMsg = "加载失败：\((error as NSError).localizedDescription)"
         }
         loading = false
+    }
+}
+
+/// 统一错误文案
+func friendlyError(_ e: SourceErr) -> String {
+    switch e {
+    case .challenge: return "上游拦截（cookie 失效），重启 App 重试"
+    case .unavailable: return "源暂不可用（广告墙拦截/站点异常），可换网络或切换其他源"
+    case .invalidData: return "解析失败（页面结构可能已变化）"
+    case .badResponse(let c): return "加载失败（HTTP \(c)）"
     }
 }
 
@@ -313,6 +370,7 @@ struct CardView: View {
 struct ComicDetailView: View {
     @ObservedObject var app: AppState
     let slug: String
+    let source: String
     @State private var detail: Detail?
     @State private var errMsg = ""
     @State private var inShelf = false
@@ -341,7 +399,7 @@ struct ComicDetailView: View {
             }
         }
         .task {
-            inShelf = Store.contains(slug)
+            inShelf = Store.contains(slug, source: source)
             await load()
         }
     }
@@ -356,24 +414,25 @@ struct ComicDetailView: View {
                 Text("\(d.author.isEmpty ? "未知作者" : d.author) · 共\(d.chapters.count)话")
                     .font(.caption).foregroundColor(.secondary)
                 HStack(spacing: 8) {
-                    if let last = Store.lastRead(slug) {
+                    if let last = Store.lastRead(slug, source: source) {
                         Button {
-                            app.openReader(slug: slug, section: last.0, slot: last.1)
+                            app.openReader(slug: slug, source: source, section: last.0, slot: last.1)
                         } label: {
                             Text("续读").font(.subheadline.bold())
                         }
                         .buttonStyle(.borderedProminent)
                     } else if let first = d.chapters.first {
                         Button {
-                            app.openReader(slug: slug, section: first.section, slot: first.slot)
+                            app.openReader(slug: slug, source: source,
+                                           section: first.section, slot: first.slot)
                         } label: {
                             Text("开始阅读").font(.subheadline.bold())
                         }
                         .buttonStyle(.borderedProminent)
                     }
                     Button {
-                        Store.toggle(slug, title: d.title, cover: d.cover)
-                        inShelf = Store.contains(slug)
+                        Store.toggle(slug, title: d.title, cover: d.cover, source: source)
+                        inShelf = Store.contains(slug, source: source)
                     } label: {
                         Text(inShelf ? "移出书架" : "加书架").font(.subheadline)
                     }
@@ -402,7 +461,8 @@ struct ComicDetailView: View {
             if showChapters {
                 ForEach(d.chapters) { ch in
                     Button {
-                        app.openReader(slug: slug, section: ch.section, slot: ch.slot)
+                        app.openReader(slug: slug, source: source,
+                                       section: ch.section, slot: ch.slot)
                     } label: {
                         HStack {
                             Text(ch.title).font(.subheadline).lineLimit(1)
@@ -422,9 +482,9 @@ struct ComicDetailView: View {
 
     private func load() async {
         do {
-            detail = try await BZSource.shared.detail(slug: slug)
-        } catch let e as BZSource.SourceErr {
-            errMsg = e == .challenge ? "上游拦截（cookie 失效），重启 App 重试" : "加载失败"
+            detail = try await SourceCenter.shared.current.detail(slug: slug)
+        } catch let e as SourceErr {
+            errMsg = friendlyError(e)
         } catch {
             errMsg = "加载失败：\((error as NSError).localizedDescription)"
         }
@@ -436,6 +496,7 @@ struct ComicDetailView: View {
 struct ReaderView: View {
     @ObservedObject var app: AppState
     let slug: String
+    let source: String
     @State var section: Int
     @State var slot: Int
 
@@ -444,7 +505,7 @@ struct ReaderView: View {
     @State private var showDrawer = false
     @State private var detail: Detail?
 
-    private var chapterKey: String { "\(slug)|\(section)|\(slot)" }
+    private var chapterKey: String { "\(source)|\(slug)|\(section)|\(slot)" }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -485,7 +546,7 @@ struct ReaderView: View {
         }
         .task {
             if detail == nil {
-                detail = try? await BZSource.shared.detail(slug: slug)
+                detail = try? await SourceCenter.shared.current.detail(slug: slug)
             }
         }
     }
@@ -553,35 +614,37 @@ struct ReaderView: View {
         content = nil
         errMsg = ""
         do {
-            // 确保 detail 已加载（拿章节的真实 cid，目录可能用变体 id）
+            // 确保 detail 已加载（拿章节的真实 cid）
             if detail == nil {
-                detail = try? await BZSource.shared.detail(slug: slug)
+                detail = try? await SourceCenter.shared.current.detail(slug: slug)
             }
             let cid = detail?.chapters.first { $0.section == section && $0.slot == slot }?.cid ?? slug
-            let c = try await BZSource.shared.chapter(slug: slug, cid: cid, section: section, slot: slot)
+            let c = try await SourceCenter.shared.current.chapter(slug: slug, cid: cid, section: section, slot: slot)
             content = c
             if !c.decoy {
                 Store.markRead(slug: slug,
                                title: detail?.title ?? slug,
                                cover: detail?.cover ?? "",
+                               source: source,
                                section: section, slot: slot, chapterTitle: c.title)
                 Prefetcher.prefetch(c.images, from: 0, limit: 6)
             }
-        } catch let e as BZSource.SourceErr {
+        } catch let e as SourceErr {
             if e == .challenge {
                 // cookie 失效：自动重过挑战，成功则重试一次
                 errMsg = "上游拦截，自动重连中…"
-                await BZSource.shared.rechallenge()
-                if BZSource.shared.booted {
+                await SourceCenter.shared.rechallenge()
+                if SourceCenter.shared.current.isBooted {
                     errMsg = ""
                     let cid = detail?.chapters.first { $0.section == section && $0.slot == slot }?.cid ?? slug
-                    let c = try? await BZSource.shared.chapter(slug: slug, cid: cid, section: section, slot: slot)
+                    let c = try? await SourceCenter.shared.current.chapter(slug: slug, cid: cid, section: section, slot: slot)
                     if let c = c {
                         content = c
                         if !c.decoy {
                             Store.markRead(slug: slug,
                                            title: detail?.title ?? slug,
                                            cover: detail?.cover ?? "",
+                                           source: source,
                                            section: section, slot: slot, chapterTitle: c.title)
                             Prefetcher.prefetch(c.images, from: 0, limit: 6)
                         }
@@ -590,7 +653,7 @@ struct ReaderView: View {
                 }
                 errMsg = "重连失败，请稍后重试"
             } else {
-                errMsg = "加载失败"
+                errMsg = friendlyError(e)
             }
         } catch {
             errMsg = "加载失败：\((error as NSError).localizedDescription)"
