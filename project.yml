@@ -16,7 +16,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         MARKETING_VERSION: 1.3.0
         CURRENT_PROJECT_VERSION: 4
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_CFBundleDisplayName: 包子阅读
         CODE_SIGNING_ALLOWED: NO
