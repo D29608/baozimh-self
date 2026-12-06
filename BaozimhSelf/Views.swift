@@ -323,7 +323,6 @@ struct HomeView: View {
     @ViewBuilder
     private var shelfSection: some View {
         if kw.isEmpty {
-            _ = shelfTick
             let s = sortedShelf
             if !s.isEmpty {
                 HStack(spacing: 10) {
