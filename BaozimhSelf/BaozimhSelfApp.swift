@@ -19,6 +19,7 @@ enum Screen {
 
 final class AppState: ObservableObject {
     @Published var screen: Screen = .home
+    @Published var tab: AppTab = .shelf
     @Published var readerSlug: String?
     @Published var readerSource: String = "baozimh"
     @Published var readerSection: Int = 0
@@ -65,7 +66,7 @@ struct RootView: View {
             } else {
                 switch app.screen {
                 case .home:
-                    HomeView(app: app)
+                    MainTabView(app: app)
                 case .comic(let slug, let source):
                     ComicDetailView(app: app, slug: slug, source: source)
                 }

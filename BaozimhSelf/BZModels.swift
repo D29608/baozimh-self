@@ -185,6 +185,24 @@ enum Store {
         Set(readMap["\(source)|\(slug)"] ?? [])
     }
 
+    // MARK: 清理（v1.7.0 设置页用）
+
+    static func removeHistory(slug: String, source: String) {
+        var h = history
+        h.removeAll { $0.slug == slug && $0.source == source }
+        history = h
+    }
+
+    static func clearHistory() { history = [] }
+
+    static func clearShelf() { shelf = [] }
+
+    static func removeFromShelf(slug: String, source: String) {
+        var s = shelf
+        s.removeAll { $0.slug == slug && $0.source == source }
+        shelf = s
+    }
+
     static func isChapterRead(_ ch: Chapter, slug: String, source: String) -> Bool {
         readTags(slug: slug, source: source).contains(chapterTag(ch.section, ch.slot))
     }
