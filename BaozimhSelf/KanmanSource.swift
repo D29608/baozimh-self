@@ -166,14 +166,14 @@ final class KanmanSource: ComicSource {
         for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
             guard let rPath = Range(m.range(at: 1), in: html),
                   let rBody = Range(m.range(at: 3), in: html) else { continue }
-            let whole = String(html[m.range])
+            let whole = String(html[Range(m.range, in: html)!])
             let path = String(html[rPath])
             guard !seenPath.contains(path) else { continue }
             // 特殊页（最终话排行/人物档案/预告页）按链接名过滤
             if path.contains("zuizhonghua") || path.contains("renwudangan") || path.contains("yugao") { continue }
             seenPath.insert(path)
-            var t = BZParse.firstGroup(#"title="([^"]{1,60})""#, in: whole)
-                ?? BZParse.stripTags(String(html[rBody]))
+            let titleAttr = BZParse.firstGroup(#"title="([^"]{1,60})""#, in: whole)
+            var t = titleAttr ?? BZParse.stripTags(String(html[rBody]))
             t = t.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty, t.count <= 40, t != "详情" else { continue }
             let slot = chapters.count
