@@ -30,6 +30,7 @@ final class BZSource: ObservableObject {
 
     /// 用内嵌 WebView 静默访问首页，让上游 JS 挑战在真实浏览器引擎里通过，
     /// 然后把 cookie 同步到 HTTPCookieStorage.shared 给 URLSession 用。
+    @MainActor
     func boot() async {
         if booted { return }
         for host in candidates {
@@ -45,6 +46,7 @@ final class BZSource: ObservableObject {
         }
     }
 
+    @MainActor
     private func tryBoot(host: String) async -> Bool {
         await withCheckedContinuation { cont in
             let cfg = WKWebViewConfiguration()
