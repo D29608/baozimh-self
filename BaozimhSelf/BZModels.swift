@@ -120,8 +120,9 @@ enum Store {
         if let i = h.firstIndex(where: { $0.slug == slug && $0.source == source }) {
             h.remove(at: i)
         }
-        h.insert(ShelfItem(slug: slug, title: title, cover: cover, source: source,
-                           lastSection: section, lastSlot: slot, lastTitle: chapterTitle), at: 0)
+        h.insert(ShelfItem(slug: slug, title: title, cover: cover,
+                           lastSection: section, lastSlot: slot, lastTitle: chapterTitle,
+                           source: source), at: 0)
         if h.count > 30 { h = Array(h.prefix(30)) }
         history = h
     }
