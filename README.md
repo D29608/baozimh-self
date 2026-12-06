@@ -1,6 +1,6 @@
 # 包子阅读 · iOS 自用版（BaozimhSelf）
 
-**是什么**：完全独立的 iPhone 原生 App（SwiftUI），数据直连包子漫画网页版源。零广告、零内购、零激励视频、无 PC 依赖。
+**是什么**：完全独立的 iPhone 原生 App（SwiftUI），v1.1.0 起为多源架构（包子漫画 + 漫画蜂）。零广告、零内购、零激励视频、无 PC 依赖。
 
 ## 工作原理（关键设计）
 
@@ -9,6 +9,14 @@
 3. **图源直连**：`*.bzcdn.net` 证书有效，App 直接加载，不代理。
 4. **防域名漂移**：内置 `cn.bzmgcn.com` / `cn.cnbzmg.com` 双线路探测，启动时自动选活线路；上游换域名改 `BZSource.swift` 里 `candidates` 两行即可。
 5. **流畅**：图片内存缓存 + 章节前 6 张预加载，无广告 SDK 拖累（官方卡顿根源）。
+6. **多源（v1.1.0）**：`ComicSource` 协议 + `SourceCenter` 源中心。漫画蜂（maofly.com）走页面级 `GateWebView` 抓取：URLSession 直连优先，遇 ParkLogic 广告墙回退 WebView 真实过门（广告链自动回拉 + 轮询 + cookie 同步）。
+
+## 漫画蜂过门取证结论（2026-12-06）
+
+- maofly.com 存活，但全站 HTML 被 ParkLogic 广告墙包裹：门页 JS POST 指纹到 `router.parklogic.com`，响应 100% 为广告跳转 URL（PC 宽带 IP 实测 15/15 + 桌面 Chromium 真实过门均被劫持，链尽头 pushub/tiktok/backtorr）。
+- 路由决策疑似按 IP 段配置：**手机蜂窝网络可能与宽带不同**，真机过门值得一试。
+- 过门失败时 App 如实显示"过门失败：广告墙持续拦截"，可在启动页一键切回包子源。
+- 解析器为通用模板正则（防御式多级回退），首次真机过门后建议用黄金样张复核校准（取证脚本在 `逆向取证/tools/probe_maofly_*.py`）。
 
 ## 构建流程（Windows 无 Mac，走云构建）
 
@@ -59,8 +67,10 @@ BaozimhSelf/
 ├── project.yml                      # XcodeGen 工程定义
 ├── .github/workflows/build.yml      # 云构建（macOS runner）
 └── BaozimhSelf/
-    ├── BaozimhSelfApp.swift         # 入口 + 路由 + 启动页
-    ├── BZModels.swift               # 模型 + 书架/进度存储
-    ├── BZSource.swift               # 挑战收割 cookie + URLSession 解析层
-    └── Views.swift                  # 首页/详情/阅读器 + 预加载
+    ├── BaozimhSelfApp.swift         # 入口 + 路由 + 启动页（含换源逃生门）
+    ├── ComicSource.swift            # v1.1.0 多源架构：协议 + SourceCenter + 解析工具
+    ├── BZSource.swift               # 包子源：挑战收割 cookie + URLSession 解析层
+    ├── MaoflySource.swift           # 漫画蜂源：GateWebView 过广告墙 + 页面抓取解析
+    ├── BZModels.swift               # 模型（带 source 字段）+ 书架/进度存储
+    └── Views.swift                  # 首页（源菜单）/详情/阅读器 + 预加载
 ```
