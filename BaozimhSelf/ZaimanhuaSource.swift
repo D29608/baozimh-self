@@ -146,7 +146,8 @@ final class ZaimanhuaSource: ComicSource {
         var chapters: [Chapter] = []
         for (i, c) in collected.enumerated() {
             chapters.append(Chapter(section: 0, slot: i, title: c.title, cid: c.cid))
-        }        return Detail(slug: slug, title: title, author: authors.joined(separator: ", "),
+        }
+        return Detail(slug: slug, title: title, author: authors.joined(separator: ", "),
                       cover: cover, chapters: chapters, source: id)
     }
 
