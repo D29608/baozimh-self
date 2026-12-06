@@ -18,7 +18,9 @@ jobs:
         run: xcodegen generate
 
       - name: Build (unsigned)
+        shell: bash
         run: |
+          set -o pipefail
           xcodebuild -project BaozimhSelf.xcodeproj \
             -scheme BaozimhSelf \
             -configuration Release \

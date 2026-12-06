@@ -102,7 +102,7 @@ final class BZSource: ObservableObject {
 
     // MARK: HTTP
 
-    enum SourceErr: Error {
+    enum SourceErr: Error, Equatable {
         case challenge          // 403 / gatekeeper（cookie 失效）
         case badResponse(Int)
         case invalidData
