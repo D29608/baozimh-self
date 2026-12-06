@@ -437,7 +437,26 @@ struct ReaderView: View {
                 Prefetcher.prefetch(c.images, from: 0, limit: 6)
             }
         } catch let e as BZSource.SourceErr {
-            errMsg = e == .challenge ? "上游拦截（cookie 失效），重启 App 重试" : "加载失败"
+            if e == .challenge {
+                // cookie 失效：自动重过挑战，成功则重试一次
+                errMsg = "上游拦截，自动重连中…"
+                await BZSource.shared.rechallenge()
+                if BZSource.shared.booted {
+                    errMsg = ""
+                    let c = try? await BZSource.shared.chapter(slug: slug, section: section, slot: slot)
+                    if let c = c {
+                        content = c
+                        if !c.decoy {
+                            Store.markRead(slug: slug, section: section, slot: slot, title: c.title)
+                            Prefetcher.prefetch(c.images, from: 0, limit: 6)
+                        }
+                        return
+                    }
+                }
+                errMsg = "重连失败，请稍后重试"
+            } else {
+                errMsg = "加载失败"
+            }
         } catch {
             errMsg = "加载失败：\((error as NSError).localizedDescription)"
         }

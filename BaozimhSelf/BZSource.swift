@@ -33,17 +33,29 @@ final class BZSource: ObservableObject {
     @MainActor
     func boot() async {
         if booted { return }
+        // 1) 主站（首页/详情/搜索）
+        var ok = false
         for host in candidates {
             bootMsg = "连接 \(host) …"
             if await tryBoot(host: host) {
                 base = host
-                await MainActor.run { self.booted = true; self.bootMsg = "已连接" }
-                return
+                ok = true
+                break
             }
         }
-        await MainActor.run {
-            self.bootMsg = "连接失败：所有线路均不可达（上游可能换域名了）"
+        guard ok else {
+            bootMsg = "连接失败：所有线路均不可达（上游可能换域名了）"
+            return
         }
+        // 2) 阅读站：章节 page_direct 会重定向到 cn.cnbzmg.com，它有独立的挑战门，
+        //    不过这关章节必然 403。两条都必须过。
+        let readerHost = "https://cn.cnbzmg.com"
+        if base != readerHost {
+            bootMsg = "连接阅读站（章节源）…"
+            _ = await tryBoot(host: readerHost)
+        }
+        booted = true
+        bootMsg = "已连接"
     }
 
     @MainActor
@@ -66,7 +78,6 @@ final class BZSource: ObservableObject {
             do {
                 let html = try await httpGet(host + "/", referer: nil)
                 if !html.contains("__gatekeeper") && html.count > 5000 {
-                    base = host
                     return true
                 }
             } catch {
@@ -110,6 +121,7 @@ final class BZSource: ObservableObject {
         return text
     }
 
+    @MainActor
     func rechallenge() async {
         booted = false
         await boot()
@@ -166,7 +178,11 @@ final class BZSource: ObservableObject {
             let slug = slugM
             guard !seen.contains(slug) else { continue }
             seen.insert(slug)
-            let title = firstMatch(pattern: #"<h3[^>]*>([^<]{1,60})</h3>"#, in: block).map { Self.stripTags($0) } ?? slug
+            let title = firstMatch(pattern: #"<h3[^>]*>([^<]{1,60})</h3>"#, in: block)
+                .map { Self.stripTags($0) }
+                ?? firstMatch(pattern: #"<a[^>]+href="/comic/[a-z0-9-]+"[^>]*\stitle="([^"]{1,60})""#, in: block)
+                    .map { Self.stripTags($0) }
+                ?? slug
             let upd = firstMatch(pattern: #"更新至\s*([^<]{1,60})"#, in: block).map { Self.stripTags($0) } ?? ""
             cards.append(Card(slug: slug, title: title, cover: unescape(coverM), update: upd))
         }
