@@ -148,4 +148,44 @@ enum Store {
         if it.lastSlot == 0 && it.lastTitle.isEmpty { return nil }
         return (it.lastSection, it.lastSlot, it.lastTitle)
     }
+
+    // MARK: 章节已读记录（v1.6.0，目录里打勾 / 统计已读数）
+
+    private static let readKey = "bzread"
+
+    private static var readMap: [String: [String]] {
+        get {
+            if let d = UserDefaults.standard.data(forKey: readKey),
+               let v = try? JSONDecoder().decode([String: [String]].self, from: d) { return v }
+            return [:]
+        }
+        set {
+            if let d = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(d, forKey: readKey)
+            }
+        }
+    }
+
+    private static func chapterTag(_ section: Int, _ slot: Int) -> String { "\(section)-\(slot)" }
+
+    static func markChapterRead(slug: String, source: String, section: Int, slot: Int) {
+        var m = readMap
+        let k = "\(source)|\(slug)"
+        var arr = m[k] ?? []
+        let tag = chapterTag(section, slot)
+        guard !arr.contains(tag) else { return }
+        arr.append(tag)
+        // 单本最多记 5000 话，防止 UserDefaults 无限膨胀
+        if arr.count > 5000 { arr.removeFirst(arr.count - 5000) }
+        m[k] = arr
+        readMap = m
+    }
+
+    static func readTags(slug: String, source: String) -> Set<String> {
+        Set(readMap["\(source)|\(slug)"] ?? [])
+    }
+
+    static func isChapterRead(_ ch: Chapter, slug: String, source: String) -> Bool {
+        readTags(slug: slug, source: source).contains(chapterTag(ch.section, ch.slot))
+    }
 }

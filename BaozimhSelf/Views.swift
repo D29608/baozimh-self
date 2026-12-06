@@ -151,6 +151,28 @@ struct HomeView: View {
     @State private var kw = ""
     @State private var reloadTick = 0
     @State private var showClassify = false
+    @AppStorage("shelf.view") private var shelfView = "row"
+    @AppStorage("shelf.sort") private var shelfSort = "added"
+    @State private var shelfTick = 0
+    @State private var showGlobalSearch = false
+
+    /// 书架排序（「最近阅读」= 有进度的排前面，再按书名）
+    private var sortedShelf: [ShelfItem] {
+        let s = Store.shelf
+        switch shelfSort {
+        case "title":
+            return s.sorted { $0.title < $1.title }
+        case "recent":
+            return s.sorted { a, b in
+                let ra = a.lastTitle.isEmpty ? 0 : 1
+                let rb = b.lastTitle.isEmpty ? 0 : 1
+                if ra != rb { return ra > rb }
+                return a.title < b.title
+            }
+        default:
+            return s
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -174,6 +196,7 @@ struct HomeView: View {
         .task(id: "\(reloadTick)|\(center.currentID)") {
             await load()
         }
+        .onAppear { shelfTick += 1 }
     }
 
     private var modeBar: some View {
@@ -238,10 +261,19 @@ struct HomeView: View {
             } label: {
                 Image(systemName: kw.isEmpty ? "arrow.clockwise" : "magnifyingglass")
             }
+            // 跨源搜索：一本在单源搜不到时，一次查所有源
+            Button {
+                showGlobalSearch = true
+            } label: {
+                Image(systemName: "globe.asia.australia")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.top, 6)
         .padding(.bottom, 4)
+        .sheet(isPresented: $showGlobalSearch) {
+            GlobalSearchView(app: app, center: SourceCenter.shared)
+        }
     }
 
     @ViewBuilder
@@ -291,38 +323,72 @@ struct HomeView: View {
     @ViewBuilder
     private var shelfSection: some View {
         if kw.isEmpty {
-            let s = Store.shelf
+            _ = shelfTick
+            let s = sortedShelf
             if !s.isEmpty {
-                Text("书架")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(s) { item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                RemoteImage(url: item.cover)
-                                    .frame(width: 92, height: 121)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .overlay(alignment: .topLeading) {
-                                        sourceBadge(item.source)
-                                    }
-                                Text(item.title).font(.caption2).lineLimit(2)
-                                if !item.lastTitle.isEmpty {
-                                    Text("读到 \(item.lastTitle)")
-                                        .font(.system(size: 9))
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .frame(width: 92)
-                            .onTapGesture { app.openComic(item.slug, source: item.source) }
+                HStack(spacing: 10) {
+                    Text("书架 · \(s.count)").font(.headline)
+                    Spacer()
+                    Menu {
+                        Picker("排序", selection: $shelfSort) {
+                            Text("最近阅读").tag("recent")
+                            Text("书名").tag("title")
+                            Text("添加顺序").tag("added")
                         }
+                        Divider()
+                        Button {
+                            shelfView = shelfView == "grid" ? "row" : "grid"
+                        } label: {
+                            Label(shelfView == "grid" ? "换横滑卡片" : "换网格视图",
+                                  systemImage: shelfView == "grid"
+                                    ? "rectangle.grid.1x2" : "square.grid.2x2")
+                        }
+                    } label: {
+                        Image(systemName: shelfView == "grid"
+                              ? "square.grid.2x2" : "rectangle.grid.1x2")
+                            .font(.subheadline)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                if shelfView == "grid" {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)],
+                              spacing: 14) {
+                        ForEach(s) { item in shelfCard(item, width: nil) }
                     }
                     .padding(.horizontal, 14)
+                    .padding(.top, 4)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(s) { item in shelfCard(item, width: 92) }
+                        }
+                        .padding(.horizontal, 14)
+                    }
+                    .padding(.top, 4)
                 }
             }
         }
+    }
+
+    /// 书架卡片：横滑固定宽 92，网格自适应
+    private func shelfCard(_ item: ShelfItem, width: CGFloat?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            RemoteImage(url: item.cover)
+                .aspectRatio(285.0 / 375.0, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .topLeading) { sourceBadge(item.source) }
+            Text(item.title).font(.caption2).lineLimit(2)
+            if !item.lastTitle.isEmpty {
+                Text("读到 \(item.lastTitle)")
+                    .font(.system(size: 9))
+                    .foregroundColor(.orange.opacity(0.9))
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: width)
+        .contentShape(Rectangle())
+        .onTapGesture { app.openComic(item.slug, source: item.source) }
     }
 
     /// 源角标：取显示名首字（包 / 蜂）
@@ -408,6 +474,8 @@ struct ComicDetailView: View {
     @State private var errMsg = ""
     @State private var inShelf = false
     @State private var showChapters = true
+    @State private var reverseChapters = false
+    @State private var readTick = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -435,6 +503,8 @@ struct ComicDetailView: View {
             inShelf = Store.contains(slug, source: source)
             await load()
         }
+        // 从阅读器返回后刷新已读标记
+        .onAppear { readTick += 1 }
     }
 
     private func hero(_ d: Detail) -> some View {
@@ -478,27 +548,51 @@ struct ComicDetailView: View {
     }
 
     private func chapterList(_ d: Detail) -> some View {
-        VStack(spacing: 0) {
-            Button {
-                showChapters.toggle()
-            } label: {
-                HStack {
+        _ = readTick   // 依赖已读记录变化触发刷新
+        let readSet = Store.readTags(slug: slug, source: source)
+        let readCount = d.chapters.filter { readSet.contains("\($0.section)-\($0.slot)") }.count
+        let list = reverseChapters ? Array(d.chapters.reversed()) : d.chapters
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { showChapters.toggle() } label: {
                     Text("目录 · \(d.chapters.count)话").font(.headline)
-                    Spacer()
-                    Image(systemName: showChapters ? "chevron.up" : "chevron.down")
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .buttonStyle(.plain)
+                Spacer()
+                if readCount > 0 {
+                    Text("已读 \(readCount)")
+                        .font(.caption2).foregroundColor(.green)
+                }
+                Button { reverseChapters.toggle() } label: {
+                    Label(reverseChapters ? "最新在前" : "从头看",
+                          systemImage: "arrow.up.arrow.down")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                Button { showChapters.toggle() } label: {
+                    Image(systemName: showChapters ? "chevron.up" : "chevron.down")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
             if showChapters {
-                ForEach(d.chapters) { ch in
+                ForEach(list) { ch in
+                    let isRead = readSet.contains("\(ch.section)-\(ch.slot)")
                     Button {
                         app.openReader(slug: slug, source: source,
                                        section: ch.section, slot: ch.slot)
                     } label: {
-                        HStack {
-                            Text(ch.title).font(.subheadline).lineLimit(1)
+                        HStack(spacing: 8) {
+                            if isRead {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption).foregroundColor(.green.opacity(0.8))
+                            }
+                            Text(ch.title)
+                                .font(.subheadline)
+                                .lineLimit(1)
+                                .foregroundColor(isRead ? .secondary : .primary)
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
                         }
@@ -524,9 +618,9 @@ struct ComicDetailView: View {
     }
 }
 
-// MARK: - 阅读器
+// MARK: - 阅读器（v1 旧版，v1.6.0 起由 ReaderV2.swift 的 ReaderView 取代）
 
-struct ReaderView: View {
+struct LegacyReaderView: View {
     @ObservedObject var app: AppState
     let slug: String
     let source: String
