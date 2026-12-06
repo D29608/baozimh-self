@@ -394,13 +394,12 @@ struct HistoryView: View {
             }
             .navigationTitle("历史")
             .toolbar {
-                if !items.isEmpty {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button(role: .destructive) {
-                            Store.clearHistory()
-                            tick += 1
-                        } label: { Text("清空") }
-                    }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(role: .destructive) {
+                        Store.clearHistory()
+                        tick += 1
+                    } label: { Text("清空") }
+                    .disabled(items.isEmpty)
                 }
             }
         }
