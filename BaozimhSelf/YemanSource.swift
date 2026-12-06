@@ -103,11 +103,14 @@ final class YemanSource: ComicSource {
             let slug = String(clean[rSlug])
             guard !seen.contains(slug) else { continue }
             let body = String(clean[rBody])
-            let cover = BZParse.firstGroup(#"(?:data-src|src)="(https?://[^"\s]+\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: body) ?? ""
+            // 首页封面多为 "//pic.sunaya.xyz/..." 协议相对地址，必须归一化否则整页只剩 9 本
+            let raw = BZParse.firstGroup(#"(?:data-src|src)="((?:https?:)?//[^"\s]+\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: body) ?? ""
+            let cover = raw.hasPrefix("//") ? "https:" + raw : raw
             guard !cover.isEmpty else { continue }
             // title 属性形如 "异世界叔叔~,异世界叔叔~漫画"：取逗号前第一段
             var title = BZParse.stripTags(String(clean[rTitle]))
             if let c = title.firstIndex(of: ",") { title = String(title[..<c]) }
+            title = title.hasSuffix("~漫画") ? String(title.dropLast(3)) : title
             guard !title.isEmpty else { continue }
             seen.insert(slug)
             cards.append(Card(slug: slug, title: title, cover: cover, update: "", source: id))
@@ -128,13 +131,15 @@ final class YemanSource: ComicSource {
             let slug = String(clean[rSlug])
             guard !seen.contains(slug) else { continue }
             let body = String(clean[rBody])
-            let cover = BZParse.firstGroup(#"(?:data-src|src)="(https?://[^"\s]+\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: body) ?? ""
+            let raw = BZParse.firstGroup(#"(?:data-src|src)="((?:https?:)?//[^"\s]+\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: body) ?? ""
+            let cover = raw.hasPrefix("//") ? "https:" + raw : raw
             guard !cover.isEmpty else { continue }
             var title = BZParse.firstGroup(#"title="([^"]{1,80})""#, in: body)
                 ?? BZParse.firstGroup(#"alt="([^"]{1,80})""#, in: body)
                 ?? BZParse.firstGroup(#"card-text[^"]*">([^<]{1,80})"#, in: body).map { BZParse.stripTags($0) } ?? ""
             if let c = title.firstIndex(of: ",") { title = String(title[..<c]) }
-            if title.hasSuffix("漫画") { title = String(title.dropLast(2)) }
+            title = title.hasSuffix("~漫画") ? String(title.dropLast(3)) : title
+            while title.hasSuffix("~") || title.hasSuffix(" ") || title.hasSuffix(" ") { title = String(title.dropLast()) }
             guard !title.isEmpty else { continue }
             seen.insert(slug)
             cards.append(Card(slug: slug, title: title, cover: cover, update: "", source: id))
@@ -143,12 +148,21 @@ final class YemanSource: ComicSource {
     }
 
     func home() async throws -> [Card] {
-        let html = try await cachedGet("home", base + "/", referer: nil, ttl: 600)
-        var cards = parseCards(html)
+        // 首页卡片 + 分类列表页（各 40+ 本）合并去重，保证书量充足
+        async let homeHtml = cachedGet("home", base + "/", referer: nil, ttl: 600)
+        async let list1 = cachedGet("list1", base + "/comiclists/9/%E6%90%9E%E7%AC%91/3/1.html", referer: base + "/", ttl: 900)
+        async let list2 = cachedGet("list2", base + "/comiclists/9/%E6%90%9E%E7%AC%91/3/2.html", referer: base + "/", ttl: 900)
+        var cards = parseCards(try await homeHtml)
         if cards.isEmpty {
-            // 首页变体兜底：分类列表页为服务端渲染卡片（实测 48 个 /book/ 链接）
-            let alt = try? await httpGet(base + "/comiclists/9/%E6%90%9E%E7%AC%91/3/1.html", referer: base + "/")
-            if let alt = alt { cards = parseCards(alt) }
+            // 首页变体兜底：整段注释/JS 渲染时靠分类列表撑住
+            cards = parseCards(try await list1)
+        }
+        var seen = Set(cards.map { $0.slug })
+        for extra in [try? await list1, try? await list2].compactMap({ $0 }) {
+            for c in parseCards(extra) where !seen.contains(c.slug) {
+                seen.insert(c.slug)
+                cards.append(c)
+            }
         }
         guard !cards.isEmpty else { throw SourceErr.invalidData }
         return cards
@@ -168,8 +182,10 @@ final class YemanSource: ComicSource {
             ?? slug
         let author = BZParse.firstGroup(#"作者[：:]\s*</?[^>]*>?\s*([^<，。\s"]{1,25})"#, in: clean)
             ?? BZParse.firstGroup(#"class="author"[^>]*>([^<]{1,25})<"#, in: clean) ?? ""
-        let cover = BZParse.firstGroup(#"(?:data-src|src)="(https?://[^"\s]*(?:cover|picbed)[^"\s]*\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: clean)
-            ?? BZParse.firstGroup(#"(?:data-src|src)="(https?://[^"\s]+\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: clean) ?? ""
+        var coverRaw = BZParse.firstGroup(#"(?:data-src|src)="((?:https?:)?//[^"\s]*(?:cover|picbed)[^"\s]*\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: clean)
+            ?? BZParse.firstGroup(#"(?:data-src|src)="((?:https?:)?//[^"\s]+\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: clean) ?? ""
+        if coverRaw.hasPrefix("//") { coverRaw = "https:" + coverRaw }
+        let cover = coverRaw
         // 章节：/chapter/{aid}/{cid}.html（文档顺序即话数顺序）
         let re = try! NSRegularExpression(pattern:
             #"href="(/chapter/\d+/(\d+)\.html)"[^>]*>([\s\S]{0,120}?)</a>"#)

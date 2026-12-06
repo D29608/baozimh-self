@@ -129,7 +129,10 @@ final class KanmanSource: ComicSource {
         let title = BZParse.firstGroup(#"<h1[^>]*>([^<]{1,60})</h1>"#, in: html)
             ?? BZParse.firstGroup(#"<title>([^<]{1,60})</title>"#, in: html).map { BZParse.stripTags($0) } ?? slug
         let author = BZParse.firstGroup(#"作者[：:）]?\s*</?[^>]*>?\s*([^<，。\s"]{1,25})"#, in: html) ?? ""
-        let coverRaw = BZParse.firstGroup(#"(?:data-src|src)="(//image\.yqmh\.com/mh/\(NSRegularExpression.escapedPattern(for: slug))[^"]*)""#, in: html)
+        // 封面锚定 /mh/{slug}/ 路径（详情页有推荐位，泛匹配会抓到别的书的封面）
+        // 注意：raw string 里 \(...) 不是插值，必须用普通字符串拼接构造含 slug 的正则
+        let coverAnchored = "(?:data-src|src)=\"(//image\\.yqmh\\.com/mh/" + slug + "[^\"]*)\""
+        let coverRaw = BZParse.firstGroup(coverAnchored, in: html)
             ?? BZParse.firstGroup(#"(?:data-src|src)="((?:https?:)?//[^"\s]*yqmh[^"\s]*\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: html) ?? ""
         let cover = coverRaw.hasPrefix("//") ? "https:" + coverRaw : coverRaw
         // 章节链接 /{slug}/{name}-{ts}.html（页面有正序/倒序双列表，锚路径去重取先出现）
