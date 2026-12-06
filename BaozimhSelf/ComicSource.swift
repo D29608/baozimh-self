@@ -78,7 +78,7 @@ final class SourceCenter: ObservableObject {
     @Published var booted = false
     @Published var bootMsg = "正在连接漫画源…"
 
-    let all: [ComicSource] = [BaozimhSource(), MaoflySource()]
+    let all: [ComicSource] = [BaozimhSource(), YemanSource(), KanmanSource(), MaoflySource()]
 
     var current: ComicSource {
         all.first { $0.id == currentID } ?? all[0]
@@ -130,6 +130,12 @@ final class SourceCenter: ObservableObject {
     static func imageReferer(for url: String) -> String? {
         if url.contains("bzcdn.net") { return "https://cn.cnbzmg.com/" }
         if url.contains("maofly.com") || url.contains("mhxysf.com") { return "https://www.maofly.com/" }
+        if url.contains("kakeno.xyz") || url.contains("sunaya.xyz") || url.contains("yemancomic.com") {
+            return "https://yemancomic.com/"
+        }
+        if url.contains("kaimanhua.com") || url.contains("yqmh.com") || url.contains("321mh.com") {
+            return "https://m.kanman.com/"
+        }
         return nil
     }
 }
