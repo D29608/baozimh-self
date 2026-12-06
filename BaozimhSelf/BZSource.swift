@@ -48,58 +48,35 @@ final class BZSource: ObservableObject {
 
     @MainActor
     private func tryBoot(host: String) async -> Bool {
-        await withCheckedContinuation { cont in
-            let cfg = WKWebViewConfiguration()
-            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
-            wv.customUserAgent = BZSource.UA
-            BootKeeper.shared.hold(wv)
+        // 策略：WebView 加载 → 挑战 JS 自动跑 → 每 2 秒同步 cookie 并验证，
+        // 最多 12 轮（约 25 秒）；中途两度失败则 reload 重跑挑战
+        let cfg = WKWebViewConfiguration()
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
+        wv.customUserAgent = BZSource.UA
+        BootKeeper.shared.hold(wv)
+        wv.navigationDelegate = BootDelegate(onDone: { _ in }) // 结果由轮询判定
+        wv.load(URLRequest(url: URL(string: host + "/")!))
 
-            var finished = false
-            let done: (Bool) -> Void = { ok in
-                guard !finished else { return }
-                finished = true
-                cont.resume(returning: ok)
-            }
-
-            // 20 秒兜底超时
-            DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
-                done(false)
-            }
-
-            wv.navigationDelegate = BootDelegate(onDone: { [weak wv] ok in
-                guard let wv = wv else { done(false); return }
-                // 页面加载完后再等 1.5s 让挑战 JS 写完 cookie；失败再等 3s 复验一次（挑战可能二次跳转）
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-                        for c in cookies {
-                            HTTPCookieStorage.shared.setCookie(c)
-                        }
-                        // 验证：带 cookie 请求首页，403/challenge 视为失败
-                        Task {
-                            var ok = false
-                            for wait in [0.0, 3.0] {
-                                if wait > 0 {
-                                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                                    // 重试前再补一轮 cookie 同步
-                                    let cs = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-                                    for c in cs { HTTPCookieStorage.shared.setCookie(c) }
-                                }
-                                do {
-                                    let html = try await BZSource.shared.httpGet(host + "/", referer: nil)
-                                    ok = !html.contains("__gatekeeper") && html.count > 5000
-                                } catch {
-                                    ok = false
-                                }
-                                if ok { break }
-                            }
-                            if ok { BZSource.shared.base = host }
-                            done(ok)
-                        }
-                    }
+        for attempt in 0..<12 {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            bootMsg = "连接 \(host)… 探测 \(attempt + 1)/12"
+            // 同步 WebView 挑战写入的 cookie
+            let cs = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+            for c in cs { HTTPCookieStorage.shared.setCookie(c) }
+            do {
+                let html = try await httpGet(host + "/", referer: nil)
+                if !html.contains("__gatekeeper") && html.count > 5000 {
+                    base = host
+                    return true
                 }
-            })
-            wv.load(URLRequest(url: URL(string: host + "/")!))
+            } catch {
+                // 验证请求失败（403/网络），继续轮询
+            }
+            if attempt == 4 || attempt == 8 {
+                wv.reload() // 疑似挑战未完成，重跑一遍
+            }
         }
+        return false
     }
 
     // MARK: HTTP
