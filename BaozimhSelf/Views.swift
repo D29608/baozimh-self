@@ -63,6 +63,22 @@ private struct RemoteImageLoader: View {
 
 final class ImagePipeline {
     static let shared = ImagePipeline()
+
+    // 阅读器 404 计数（签名图过期时整话 404，阅读器据此自动重拉本话）
+    private static let errLock = NSLock()
+    private static var _reader404 = 0
+    static var reader404Count: Int {
+        errLock.lock(); defer { errLock.unlock() }
+        return _reader404
+    }
+    static func resetReader404() {
+        errLock.lock(); defer { errLock.unlock() }
+        _reader404 = 0
+    }
+    private static func noteReader404() {
+        errLock.lock(); defer { errLock.unlock() }
+        _reader404 += 1
+    }
     private let readerQueue: OperationQueue = {
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 1   // 串行：保证按页序
@@ -86,11 +102,10 @@ final class ImagePipeline {
             var lastErr = ""
             for attempt in 0..<2 {
                 var u = url
-                // 包子图源：优先走 CDN 边缘改写 host（直连原始域慢），失败再回原始域名
-                if u.contains(".bzcdn.net/") && attempt == 0 {
+                // 包子图源：第一次尝试走 CDN 边缘改写 host（实测更快），
+                // 第二次回原始域名（边缘域个别图失效时兜底）
+                if attempt == 0 && u.contains(".bzcdn.net/") {
                     u = u.replacingOccurrences(of: ".bzcdn.net/", with: "-ogsm1-uspho.bzcdn.net/")
-                } else if attempt == 1 {
-                    u = url.replacingOccurrences(of: ".bzcdn.net/", with: "-ogsm1-uspho.bzcdn.net/")
                 }
                 guard let u0 = URL(string: u) else { lastErr = "URL无效"; continue }
                 var req = URLRequest(url: u0)
@@ -115,7 +130,10 @@ final class ImagePipeline {
                 }
                 if code == 200 { lastErr = "解码失败" }
                 else if code == 0 { lastErr = "网络错误" }
-                else { lastErr = "HTTP \(code)" }
+                else {
+                    lastErr = "HTTP \(code)"
+                    if code == 404 && reader { Self.noteReader404() }
+                }
             }
             DispatchQueue.main.async { completion(nil, lastErr) }
         }
@@ -625,7 +643,7 @@ struct ReaderView: View {
         }
     }
 
-    private func loadChapter() async {
+    private func loadChapter(refresh: Bool = false) async {
         content = nil
         errMsg = ""
         do {
@@ -634,15 +652,44 @@ struct ReaderView: View {
                 detail = try? await SourceCenter.shared.current.detail(slug: slug)
             }
             let cid = detail?.chapters.first { $0.section == section && $0.slot == slot }?.cid ?? slug
-            let c = try await SourceCenter.shared.current.chapter(slug: slug, cid: cid, section: section, slot: slot)
-            content = c
-            if !c.decoy {
+            let c = refresh
+                ? try await SourceCenter.shared.current.chapterRefresh(slug: slug, cid: cid, section: section, slot: slot)
+                : try await SourceCenter.shared.current.chapter(slug: slug, cid: cid, section: section, slot: slot)
+            // 长话拆节合并：同一话标题在目录里连续多条（包子 section 0/1/2…），
+            // 自动把后续同名分页的图片接在本话后面，避免"一话只能看一部分"
+            var imgs = c.images
+            if let list = detail?.chapters,
+               let idx = list.firstIndex(where: { $0.section == section && $0.slot == slot }) {
+                var i = idx + 1
+                while i < list.count, !c.title.isEmpty, list[i].title == c.title, imgs.count < 600 {
+                    if let more = try? await SourceCenter.shared.current.chapter(
+                        slug: slug, cid: list[i].cid, section: list[i].section, slot: list[i].slot),
+                       !more.decoy {
+                        imgs.append(contentsOf: more.images)
+                    } else {
+                        break
+                    }
+                    i += 1
+                }
+            }
+            let merged = ChapterContent(title: c.title, images: imgs, decoy: c.decoy)
+            content = merged
+            if !merged.decoy {
                 Store.markRead(slug: slug,
                                title: detail?.title ?? slug,
                                cover: detail?.cover ?? "",
                                source: source,
                                section: section, slot: slot, chapterTitle: c.title)
-                Prefetcher.prefetch(c.images, from: 0, limit: 10)
+                Prefetcher.prefetch(merged.images, from: 0, limit: 10)
+            }
+            // 404 自动重载：签名图 URL 过期（如极速每日零点到期）会整话 404。
+            // 等 3 秒统计阅读队列 404 数，≥3 则绕缓存强制重拉一次本话（新签名）。
+            if !refresh {
+                ImagePipeline.resetReader404()
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if !Task.isCancelled, content != nil, ImagePipeline.reader404Count >= 3 {
+                    await loadChapter(refresh: true)
+                }
             }
         } catch let e as SourceErr {
             if e == .challenge {
@@ -676,11 +723,16 @@ struct ReaderView: View {
     }
 
     private func step(_ d: Int) {
-        guard let list = detail?.chapters, !list.isEmpty else { return }
-        let cur = list.firstIndex { $0.section == section && $0.slot == slot } ?? 0
-        guard list.indices.contains(cur + d) else { return }
-        section = list[cur + d].section
-        slot = list[cur + d].slot
+        guard let list = detail?.chapters, !list.isEmpty,
+              let cur = list.firstIndex(where: { $0.section == section && $0.slot == slot }) else { return }
+        var t = cur + d
+        // 跳过同名分页（长话拆节已在阅读时合并，翻话直接落到下一话）
+        while list.indices.contains(t), !list[cur].title.isEmpty, list[t].title == list[cur].title {
+            t += d
+        }
+        guard list.indices.contains(t) else { return }
+        section = list[t].section
+        slot = list[t].slot
     }
 }
 

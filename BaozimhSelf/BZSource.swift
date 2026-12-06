@@ -205,6 +205,17 @@ final class BaozimhSource: ComicSource {
     func chapter(slug: String, cid: String, section: Int, slot: Int) async throws -> ChapterContent {
         let url = "\(base)/user/page_direct?comic_id=\(cid)&section_slot=\(section)&chapter_slot=\(slot)"
         let html = try await cachedGet("c:\(cid):\(section):\(slot)", url, referer: base + "/comic/\(slug)", ttl: 3600)
+        return parseChapterHTML(html, slug: slug, cid: cid)
+    }
+
+    /// 绕缓存重拉：阅读器监测到多张图 404（cookie 失效/边缘域异常）时自动重载
+    func chapterRefresh(slug: String, cid: String, section: Int, slot: Int) async throws -> ChapterContent {
+        let url = "\(base)/user/page_direct?comic_id=\(cid)&section_slot=\(section)&chapter_slot=\(slot)"
+        let html = try await httpGet(url, referer: base + "/comic/\(slug)")
+        return parseChapterHTML(html, slug: slug, cid: cid)
+    }
+
+    private func parseChapterHTML(_ html: String, slug: String, cid: String) -> ChapterContent {
         let title = BZParse.firstGroup(#"<title>([^<]+)</title>"#, in: html).map { BZParse.stripTags($0) } ?? ""
         let re = try! NSRegularExpression(pattern: #"data-src="(https://[a-z0-9.-]+bzcdn\.net/[^"]+\.jpg)""#)
         let matches = re.matches(in: html, range: NSRange(html.startIndex..., in: html))

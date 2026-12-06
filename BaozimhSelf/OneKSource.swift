@@ -182,6 +182,17 @@ final class OneKSource: ComicSource {
     func chapter(slug: String, cid: String, section: Int, slot: Int) async throws -> ChapterContent {
         let path = cid.hasPrefix("/") ? cid : "/" + cid
         let html = try await cachedGet("c:\(path)", base + path, referer: base + "/manhua\(slug)/", ttl: 300)
+        return try parseChapter(html)
+    }
+
+    /// 绕缓存重拉：签名图 URL 有时效（t 参数当日到期），过期整话 404 时由阅读器自动重载
+    func chapterRefresh(slug: String, cid: String, section: Int, slot: Int) async throws -> ChapterContent {
+        let path = cid.hasPrefix("/") ? cid : "/" + cid
+        let html = try await httpGet(base + path, referer: base + "/manhua\(slug)/")
+        return try parseChapter(html)
+    }
+
+    private func parseChapter(_ html: String) throws -> ChapterContent {
         guard let packed = extractPacked(html) else { throw SourceErr.invalidData }
         let unpacked = deanEdwardsUnpack(packed)
         var urls = extractImageUrls(unpacked)

@@ -32,9 +32,15 @@ protocol ComicSource: AnyObject {
     func classify() async throws -> [Card]
     func detail(slug: String) async throws -> Detail
     func chapter(slug: String, cid: String, section: Int, slot: Int) async throws -> ChapterContent
+    /// 绕过本地缓存强制重拉章节（签名图过期 404 时阅读器自动重载用）
+    func chapterRefresh(slug: String, cid: String, section: Int, slot: Int) async throws -> ChapterContent
 }
 
 extension ComicSource {
+    /// 默认实现：与 chapter 相同（无缓存的源天然满足）
+    func chapterRefresh(slug: String, cid: String, section: Int, slot: Int) async throws -> ChapterContent {
+        try await chapter(slug: slug, cid: cid, section: section, slot: slot)
+    }
     /// 没有独立分类页的源默认回退到首页
     func classify() async throws -> [Card] { try await home() }
     func report(_ booted: Bool, _ msg: String) {
