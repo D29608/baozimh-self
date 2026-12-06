@@ -100,9 +100,31 @@ final class KanmanSource: ComicSource {
         return cards
     }
 
+    /// PC 站热门榜 JSON（/api/getsortlist/ 不带 key 返回 25 本热门，补首页书量）
+    private func cardsFromListJSON(_ json: String) -> [Card] {
+        guard let d = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let list = d["data"] as? [[String: Any]] else { return [] }
+        var cards: [Card] = []
+        for it in list {
+            guard let cid = it["comic_id"] as? Int,
+                  let name = it["comic_name"] as? String else { continue }
+            let cover = (it["cover_img"] as? String) ?? ""
+            let upd = (it["last_chapter_name"] as? String) ?? ""
+            cards.append(Card(slug: String(cid), title: name, cover: cover, update: upd, source: id))
+        }
+        return cards
+    }
+
     func home() async throws -> [Card] {
         let html = try await cachedGet("home", base + "/", referer: nil, ttl: 600)
-        let cards = parseCards(html)
+        var cards = parseCards(html)
+        var seen = Set(cards.map { $0.slug })
+        if let pop = try? await cachedGet("popular", base + "/api/getsortlist/", referer: base + "/sort/", ttl: 600) {
+            for c in cardsFromListJSON(pop) where !seen.contains(c.slug) {
+                seen.insert(c.slug)
+                cards.append(c)
+            }
+        }
         guard !cards.isEmpty else { throw SourceErr.invalidData }
         return cards
     }
@@ -135,21 +157,25 @@ final class KanmanSource: ComicSource {
         let coverRaw = BZParse.firstGroup(coverAnchored, in: html)
             ?? BZParse.firstGroup(#"(?:data-src|src)="((?:https?:)?//[^"\s]*yqmh[^"\s]*\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: html) ?? ""
         let cover = coverRaw.hasPrefix("//") ? "https:" + coverRaw : coverRaw
-        // 章节链接 /{slug}/{name}-{ts}.html（页面有正序/倒序双列表，锚路径去重取先出现）
+        // 章节链接两种格式并存：/{id}/{name}-{ts}.html 与 /{id}/{ts}.html（PC/m 站均已改版为纯数字 ts）
+        // title 属性可能在 href 之前，所以抓整个 <a> 后再取属性或内文
         let re = try! NSRegularExpression(pattern:
-            #"href="(/\d+/([a-z0-9]+-\d+)\.html)"[^>]*>([\s\S]{0,120}?)</a>"#)
+            #"<a[^>]+href="(/\d+/([a-z0-9]+(?:-\d+)?)\.html)"[^>]*>([\s\S]{0,150}?)</a>"#)
         var chapters: [Chapter] = []
         var seenPath = Set<String>()
         for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
             guard let rPath = Range(m.range(at: 1), in: html),
-                  let rTxt = Range(m.range(at: 3), in: html) else { continue }
+                  let rBody = Range(m.range(at: 3), in: html) else { continue }
+            let whole = String(html[m.range])
             let path = String(html[rPath])
             guard !seenPath.contains(path) else { continue }
+            // 特殊页（最终话排行/人物档案/预告页）按链接名过滤
+            if path.contains("zuizhonghua") || path.contains("renwudangan") || path.contains("yugao") { continue }
             seenPath.insert(path)
-            var t = BZParse.stripTags(String(html[rTxt]))
-            // 排除导航等无标题锚
+            var t = BZParse.firstGroup(#"title="([^"]{1,60})""#, in: whole)
+                ?? BZParse.stripTags(String(html[rBody]))
+            t = t.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty, t.count <= 40, t != "详情" else { continue }
-            if let c = t.firstIndex(of: "-") { t = String(t[..<c]) }
             let slot = chapters.count
             chapters.append(Chapter(section: 0, slot: slot, title: t, cid: path))
         }

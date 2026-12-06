@@ -11,6 +11,7 @@ let AppUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/
 enum SourceErr: Error, Equatable {
     case challenge          // 403 / 挑战门未过（cookie 失效）
     case unavailable        // 源彻底不可用（广告墙死循环 / 全线路挂）
+    case blocked            // 该漫画被上游下架 / 版权屏蔽
     case badResponse(Int)
     case invalidData
 }
@@ -78,7 +79,7 @@ final class SourceCenter: ObservableObject {
     @Published var booted = false
     @Published var bootMsg = "正在连接漫画源…"
 
-    let all: [ComicSource] = [BaozimhSource(), YemanSource(), KanmanSource(), OneKSource(), MaoflySource()]
+    let all: [ComicSource] = [BaozimhSource(), YemanSource(), KanmanSource(), OneKSource(), DongmanSource()]
 
     var current: ComicSource {
         all.first { $0.id == currentID } ?? all[0]

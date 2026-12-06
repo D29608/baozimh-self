@@ -361,6 +361,7 @@ func friendlyError(_ e: SourceErr) -> String {
     switch e {
     case .challenge: return "上游拦截（cookie 失效），重启 App 重试"
     case .unavailable: return "源暂不可用（广告墙拦截/站点异常），可换网络或切换其他源"
+    case .blocked: return "该漫画已被上游下架或版权屏蔽，换其他源试试"
     case .invalidData: return "解析失败（页面结构可能已变化）"
     case .badResponse(let c): return "加载失败（HTTP \(c)）"
     }

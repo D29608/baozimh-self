@@ -130,26 +130,48 @@ final class OneKSource: ComicSource {
             ?? slug
         let author = BZParse.firstGroup(#"detail-main-info-author">作者：<a[^>]*>([^<]{1,25})</a>"#, in: html) ?? ""
         let cover = BZParse.firstGroup(#"data-original="(https?://[^"\s]+\.(?:webp|jpg|jpeg|png)[^"\s]*)""#, in: html) ?? ""
-        // 章节：/ch{N}-{cid}/ + detail-list-2-info-title（文档顺序=话数升序，仅前 15 可见但全在 HTML）
-        let re = try! NSRegularExpression(pattern:
-            #"href="/ch(\d+)-(\d+)/"[\s\S]{0,800}?detail-list-2-info-title">([^<]{1,80})</p>"#)
-        var chapters: [Chapter] = []
-        var seenCid = Set<String>()
+        // 章节两套模板并存：
+        // A) <a href="/ch{N}-{cid}/" class="chapteritem">…<p class="detail-list-2-info-title">标题</p>（带封面大卡）
+        // B) <a href="/ch{N}-{cid}/" title="" class="chapteritem">第X话</a>（纯文本列表，如坂本 DAYS）
         var pairs: [(n: Int, cid: String, title: String)] = []
-        for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+        var byCid: [String: Int] = [:]
+        let reA = try! NSRegularExpression(pattern:
+            #"href="/ch(\d+)-(\d+)/"[\s\S]{0,800}?detail-list-2-info-title">([^<]{1,80})</p>"#)
+        for m in reA.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
             guard let rN = Range(m.range(at: 1), in: html),
                   let rCid = Range(m.range(at: 2), in: html),
                   let rTxt = Range(m.range(at: 3), in: html) else { continue }
             let cid = "/ch\(String(html[rN]))-\(String(html[rCid]))/"
-            guard !seenCid.contains(cid) else { continue }
-            seenCid.insert(cid)
             let t = BZParse.stripTags(String(html[rTxt]))
             guard !t.isEmpty else { continue }
+            if let idx = byCid[cid] { pairs[idx].title = t; continue }
+            byCid[cid] = pairs.count
             pairs.append((Int(String(html[rN])) ?? 0, cid, t))
         }
+        let reB = try! NSRegularExpression(pattern:
+            #"<a[^>]+href="/ch(\d+)-(\d+)/"[^>]*>([^<]{1,60})</a>"#)
+        for m in reB.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+            guard let rN = Range(m.range(at: 1), in: html),
+                  let rCid = Range(m.range(at: 2), in: html),
+                  let rTxt = Range(m.range(at: 3), in: html) else { continue }
+            let n = Int(String(html[rN])) ?? 0
+            let cid = "/ch\(String(html[rN]))-\(String(html[rCid]))/"
+            let t = BZParse.stripTags(String(html[rTxt]))
+            if let idx = byCid[cid] {
+                if pairs[idx].title.isEmpty { pairs[idx].title = t }
+                continue
+            }
+            byCid[cid] = pairs.count
+            pairs.append((n, cid, t.isEmpty ? "第\(n)话" : t))
+        }
         pairs.sort { $0.n < $1.n }
+        var chapters: [Chapter] = []
         for p in pairs {
             chapters.append(Chapter(section: 0, slot: chapters.count, title: p.title, cid: p.cid))
+        }
+        if chapters.isEmpty && html.contains("全网搜索") {
+            // 上游已下架/版权屏蔽的书（如海贼王）：详情页只剩"用第三方搜索引擎"按钮
+            throw SourceErr.blocked
         }
         guard !chapters.isEmpty else { throw SourceErr.invalidData }
         return Detail(slug: slug, title: title, author: author, cover: cover, chapters: chapters, source: id)
